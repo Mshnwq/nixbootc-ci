@@ -144,6 +144,41 @@ jobs:
           sep-tags: " "
           sep-annotations: " "
 
+      # tuigreet and the SELinux module are compiled in throwaway stages. They
+      # depend only on the files hashed below, so they are compiled once and
+      # reused: ~80s of toolchain install and cargo.
+      #
+      # INVALIDATION: any change to those files, or a new ISO week (so compiler
+      # and crate-toolchain updates are never more than a week behind), is a
+      # miss. On a miss they are compiled here by the same Containerfile stage.
+      # Nothing but this step's own output can fill the cache: there are no
+      # restore-keys, so a near match is never used, and GitHub does not let a
+      # pull request write entries that main can read.
+      - name: Greeter artifacts key
+        id: artifacts_key
+        env:
+          HASH: ${{ hashFiles('Containerfile', 'build_files/build-tuigreet.sh', 'build_files/tuigreet-wallpaper.patch', 'build_files/build-selinux.sh', 'build_files/selinux/**') }}
+        run: echo "key=greeter-artifacts-$(date -u +%GW%V)-${HASH}" >> "${GITHUB_OUTPUT}"
+
+      - name: Greeter artifacts cache
+        id: artifacts_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: greeter-artifacts.tar
+          key: ${{ steps.artifacts_key.outputs.key }}
+
+      - name: Build greeter artifacts
+        if: steps.artifacts_cache.outputs.cache-hit != 'true'
+        env:
+          SOURCE_SUFFIX: ${{ matrix.source_suffix }}
+        run: |
+          set -euo pipefail
+          sudo buildah build --format oci --jobs 2 --target artifacts-build \
+            --build-arg "SOURCE_SUFFIX=${SOURCE_SUFFIX}" \
+            --tag localhost/greeter-artifacts:ci --file ./Containerfile .
+          sudo podman save --format oci-archive -o greeter-artifacts.tar localhost/greeter-artifacts:ci
+          sudo chown "$(id -u):$(id -g)" greeter-artifacts.tar
+
       # Built as root so that build, rechunk and push share ONE image store.
       # rpm-ostree needs root, and the previous rootless build had to be saved
       # to a tarball and loaded into root's store, then back again to be
@@ -166,9 +201,22 @@ jobs:
           while IFS= read -r label; do
             if [[ -n ${label} ]]; then args+=(--label "${label}"); fi
           done <<<"${LABELS}"
+          sudo podman load -i greeter-artifacts.tar
           sudo buildah build --format oci \
             --build-arg "SOURCE_SUFFIX=${SOURCE_SUFFIX}" \
+            --build-arg ARTIFACTS=localhost/greeter-artifacts:ci \
             --file ./Containerfile "${args[@]}" .
+
+      # The greeter may have been compiled against an earlier base of the same
+      # Fedora release, so prove it still runs on this one. A missing library
+      # would otherwise only show up as a dead login screen.
+      - name: Check greeter runs on this base
+        env:
+          TAGS: ${{ steps.metadata.outputs.tags }}
+        run: |
+          set -euo pipefail
+          sudo podman run --rm "localhost/${IMAGE_NAME}:${TAGS%% *}" \
+            bash -euc 'ldd /usr/bin/tuigreet; ! ldd /usr/bin/tuigreet | grep -q "not found"; tuigreet --version'
 
       # Re-derive the layer set from the merged filesystem.
       #
