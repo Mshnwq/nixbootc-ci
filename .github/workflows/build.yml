@@ -213,6 +213,7 @@ jobs:
           sudo podman run --rm "${DST}" bootc container lint
 
           sudo podman images "localhost/${IMAGE_NAME}"
+          df -h /   # keep an eye on the 40 GB floor in "Check build space"
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@b45d80f862d83dbcd57f89517bcf500b2ab88fb2 # v4.0.0
