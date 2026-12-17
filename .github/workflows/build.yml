@@ -32,28 +32,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  lint:
-    name: Lint build scripts
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-
-      # The same script you run locally as `preflight`, so CI and local
-      # cannot drift. shellcheck is preinstalled on GitHub's ubuntu runners;
-      # checks needing visudo/just/rpm report as skipped there.
-      - name: Preflight
-        run: ./tools/preflight.sh
-
   build_push:
     name: Build and push image
     runs-on: ubuntu-24.04
-
-    # The jobs used to run concurrently, which meant a red lint job did not stop
-    # an image from being pushed. preflight is offline and finishes in seconds,
-    # so gating on it costs almost nothing and removes the case where a build
-    # publishes over a lint failure nobody looked at.
-    needs: lint
 
     strategy:
       fail-fast: false
@@ -97,6 +78,15 @@ jobs:
       # These stage versions are pinned by https://github.com/renovatebot/renovate
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+
+      # The same script you run locally as `preflight`, so CI and local cannot
+      # drift. It runs before anything is built, and a failure stops the job,
+      # so nothing is published over a red lint. It used to be a job of its own
+      # that this one waited for; the check takes 1s, but a second runner cost
+      # 10-15s to start. shellcheck is preinstalled on GitHub's ubuntu runners;
+      # checks needing visudo/just/rpm report as skipped there.
+      - name: Preflight
+        run: ./tools/preflight.sh
 
       # This is optional, but if you see that your builds are way too big for the runners, you can enable this by uncommenting the following lines:
       - name: Maximize build space
