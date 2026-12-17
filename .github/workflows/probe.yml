@@ -1,0 +1,17 @@
+name: probe
+on: { push: { branches: [probe] }, workflow_dispatch: {} }
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, packages: write }
+    strategy:
+      fail-fast: false
+      matrix: { store: [disk, tmpfs], n: [1, 2] }
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - name: Login
+        env: { TOKEN: "${{ github.token }}" }
+        run: echo "${TOKEN}" | skopeo login -u "${{ github.actor }}" --password-stdin --authfile "$HOME/auth.json" ghcr.io
+      - name: Probe
+        env: { STORE: "${{ matrix.store }}", N: "${{ matrix.n }}" }
+        run: bash tools/probe.sh
