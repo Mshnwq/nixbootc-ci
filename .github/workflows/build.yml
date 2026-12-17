@@ -144,34 +144,31 @@ jobs:
           sep-tags: " "
           sep-annotations: " "
 
+      # Built as root so that build, rechunk and push share ONE image store.
+      # rpm-ostree needs root, and the previous rootless build had to be saved
+      # to a tarball and loaded into root's store, then back again to be
+      # pushed: ~100s of copying the same bytes.
+      #
+      # --format oci: fedora-bootc is an OCI image. Building as docker schema2
+      # made buildah recompress all 65 base layers, changing every digest. The
+      # rechunk below re-derives the layers anyway, but this still matters for
+      # the intermediate image rpm-ostree reads and for the media types.
       - name: Build Image
         id: build_image
-        uses: redhat-actions/buildah-build@7a95fa7ee0f02d552a32753e7414641a04307056 # v2
-        with:
-          containerfiles: |
-            ./Containerfile
-          # Postfix image name with -custom to make it a little more descriptive
-          # Syntax: https://docs.github.com/en/actions/learn-github-actions/expressions#format
-          image: ${{ env.IMAGE_NAME }}
-          tags: ${{ steps.metadata.outputs.tags }}
-          labels: ${{ steps.metadata.outputs.labels }}
-          # fedora-bootc is an OCI image. Building as docker schema2 made
-          # buildah recompress all 65 base layers, changing every digest, so
-          # the published image shared ZERO layers with its own base -- anyone
-          # who already had fedora-bootc still downloaded the whole thing, and
-          # bootc upgrade deltas were worse. Staying OCI keeps base layers
-          # byte-identical. (base-main is docker schema2, so this never showed
-          # up on the minimal branches.)
-          #
-          # NOTE: the "Rechunk image" step below re-derives every layer from
-          # the merged tree, so the PUBLISHED image no longer carries the
-          # base's layers byte-identically either way. This setting still
-          # matters for the intermediate image rpm-ostree reads, and for the
-          # media types, so it stays -- but the sharing argument above now
-          # applies only up to the rechunk.
-          oci: true
-          build-args: |
-            SOURCE_SUFFIX=${{ matrix.source_suffix }}
+        env:
+          TAGS: ${{ steps.metadata.outputs.tags }}
+          LABELS: ${{ steps.metadata.outputs.labels }}
+          SOURCE_SUFFIX: ${{ matrix.source_suffix }}
+        run: |
+          set -euo pipefail
+          args=()
+          for t in ${TAGS}; do args+=(--tag "localhost/${IMAGE_NAME}:${t}"); done
+          while IFS= read -r label; do
+            if [[ -n ${label} ]]; then args+=(--label "${label}"); fi
+          done <<<"${LABELS}"
+          sudo buildah build --format oci \
+            --build-arg "SOURCE_SUFFIX=${SOURCE_SUFFIX}" \
+            --file ./Containerfile "${args[@]}" .
 
       # Re-derive the layer set from the merged filesystem.
       #
@@ -189,13 +186,8 @@ jobs:
       # which is the script that measured it.
       #
       # ubuntu-24.04 has no rpm-ostree, so it runs inside fedora-bootc against
-      # the host's root containers-storage. Verified locally to produce a
-      # digest byte-identical to a host-native run.
-      #
-      # buildah-build writes to the ROOTLESS store and push-to-registry reads
-      # from it, but rpm-ostree needs root -- hence the save/load round trips.
-      # Tarballs are deleted immediately; "Maximize build space" above provides
-      # the headroom.
+      # the host's root containers-storage, which already holds both the image
+      # and the fedora-bootc base it was built from.
       #
       # NO SILENT FALLBACK: if any of this fails the job fails and nothing is
       # published, leaving the previous image live. Pushing the un-rechunked
@@ -209,10 +201,6 @@ jobs:
           SRC="localhost/${IMAGE_NAME}:${FIRST_TAG}"
           DST="localhost/${IMAGE_NAME}:rechunked"
 
-          podman save --format oci-archive -o /tmp/pre.tar "${SRC}"
-          sudo podman load -i /tmp/pre.tar
-          rm -f /tmp/pre.tar
-
           sudo podman run --rm --privileged --security-opt label=disable \
             -v /var/lib/containers/storage:/var/lib/containers/storage \
             quay.io/fedora/fedora-bootc:45 \
@@ -224,18 +212,7 @@ jobs:
           # Cheap insurance against publishing something that will not boot.
           sudo podman run --rm "${DST}" bootc container lint
 
-          sudo podman save --format oci-archive -o /tmp/post.tar "${DST}"
-          sudo chown "$(id -u):$(id -g)" /tmp/post.tar
-          LOADED="$(podman load -i /tmp/post.tar | sed -n 's/^Loaded image: *//p' | head -1)"
-          rm -f /tmp/post.tar
-          test -n "${LOADED}"
-
-          # Re-point every tag the push step will look for at the rechunked
-          # image, replacing the originals in the rootless store.
-          for t in ${{ steps.metadata.outputs.tags }}; do
-            podman tag "${LOADED}" "localhost/${IMAGE_NAME}:${t}"
-          done
-          podman images "localhost/${IMAGE_NAME}"
+          sudo podman images "localhost/${IMAGE_NAME}"
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@b45d80f862d83dbcd57f89517bcf500b2ab88fb2 # v4.0.0
@@ -245,19 +222,30 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # One upload, then the other tags are pointed at that digest inside the
+      # registry instead of pushing the same image once per tag.
       - name: Push To GHCR
-        uses: redhat-actions/push-to-registry@5ed88d269cf581ea9ef6dd6806d01562096bee9c # v2
         if: github.event_name != 'pull_request'
         id: push
         env:
-          REGISTRY_USER: ${{ github.actor }}
-          REGISTRY_PASSWORD: ${{ github.token }}
-        with:
-          registry: ${{ env.IMAGE_REGISTRY }}
-          image: ${{ env.IMAGE_NAME }}
-          tags: ${{ steps.metadata.outputs.tags }}
-          username: ${{ env.REGISTRY_USER }}
-          password: ${{ env.REGISTRY_PASSWORD }}
+          TAGS: ${{ steps.metadata.outputs.tags }}
+        run: |
+          set -euo pipefail
+          REPO="${IMAGE_REGISTRY}/${IMAGE_NAME}"
+          AUTH="${HOME}/.docker/config.json"
+          read -r first rest <<<"${TAGS}"
+          sudo podman push --authfile "${AUTH}" --digestfile /tmp/digest \
+            "localhost/${IMAGE_NAME}:rechunked" "docker://${REPO}:${first}"
+          digest="$(cat /tmp/digest)"
+          for t in ${rest}; do
+            skopeo copy --authfile "${AUTH}" --preserve-digests \
+              "docker://${REPO}@${digest}" "docker://${REPO}:${t}"
+          done
+          # Every tag must resolve to what was just built.
+          for t in ${TAGS}; do
+            test "$(skopeo inspect --authfile "${AUTH}" --format '{{.Digest}}' "docker://${REPO}:${t}")" = "${digest}"
+          done
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
 
       # This section is optional and only needs to be enabled if you plan on distributing
       - name: Install Cosign
