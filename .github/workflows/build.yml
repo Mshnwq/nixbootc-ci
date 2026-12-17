@@ -88,11 +88,19 @@ jobs:
       - name: Preflight
         run: ./tools/preflight.sh
 
-      # This is optional, but if you see that your builds are way too big for the runners, you can enable this by uncommenting the following lines:
+      # Deleting the preinstalled toolchains takes 55-95s and frees ~30 GB, but
+      # the runner already has ~89 GB free and this build uses far less than
+      # that. Only clean up when a runner image arrives with too little space.
+      - name: Check build space
+        id: space
+        run: |
+          avail="$(df --output=avail --block-size=1G / | tail -1 | tr -d ' ')"
+          echo "available: ${avail} GB"
+          if (( avail < 40 )); then echo "low=true" >> "${GITHUB_OUTPUT}"; fi
+
       - name: Maximize build space
+        if: steps.space.outputs.low == 'true'
         uses: ublue-os/remove-unwanted-software@695eb75bc387dbcd9685a8e72d23439d8686cba6
-      # - name: Mount BTRFS for podman storage
-      #   uses: ublue-os/container-storage-action@main
 
       - name: Get current date
         id: date
