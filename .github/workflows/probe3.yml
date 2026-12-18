@@ -1,0 +1,17 @@
+name: probe3
+on: { push: { branches: [probe3] } }
+jobs:
+  p:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: countme with and without CI dnf config
+        run: |
+          set -u
+          B=quay.io/fedora/fedora-bootc:45
+          sudo podman pull -q $B >/dev/null
+          sudo podman run --rm $B cat /etc/dnf/dnf.conf > base.conf
+          sed "/^\[main\]/a keepcache=True\nsystem_cachedir=/run/ci-dnf" base.conf > ci.conf
+          mkdir -p cache
+          probe='dnf5 makecache >/dev/null 2>&1; echo "-- countme files:"; find / -xdev -name countme 2>/dev/null; find /run/ci-dnf -maxdepth 2 2>/dev/null | head; echo "-- config:"; dnf5 --dump-main-config 2>/dev/null | grep -E "^(cachedir|system_cachedir|persistdir|system_state_dir|countme|keepcache|installroot) " '
+          echo "===== plain"; sudo podman run --rm $B sh -c "$probe"
+          echo "===== CI mounts"; sudo podman run --rm -v $PWD/cache:/run/ci-dnf:rw -v $PWD/ci.conf:/etc/dnf/dnf.conf:ro $B sh -c "$probe"
