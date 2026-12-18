@@ -26,6 +26,8 @@ env:
   IMAGE_NAME: "${{ github.event.repository.name }}" # output image name, usually same as repo name
   IMAGE_REGISTRY: "ghcr.io/${{ github.repository_owner }}" # do not edit
   DEFAULT_TAG: "latest"
+  # Where the RPM cache is bind-mounted during the build; see "Restore RPM cache".
+  RPM_CACHE_TARGET: /usr/games
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.run_id }}-${{ inputs.brand_name}}-${{ inputs.stream_name }}
@@ -214,10 +216,20 @@ jobs:
       #
       # Nothing here touches the Containerfile or the image. The cache and a dnf
       # config that enables it are bind-mounted into each RUN with `--volume`:
-      #   * /run/ci-dnf: the package cache (dnf's system_cachedir);
+      #   * /usr/games: the package cache (dnf's system_cachedir);
       #   * /etc/dnf/dnf.conf: the base image's own file plus keepcache and the
       #     cachedir, mounted read-only over the original.
-      # "Check the image" below fails the build if either leaves a trace.
+      # buildah mounts `--volume` into EVERY RUN and creates any target that is
+      # missing, and that directory stays in the image. The cache used to be
+      # mounted on /run/ci-dnf, so every image published since CI v2 carries an
+      # empty /run/ci-dnf (bootc lint warns "nonempty-run-tmp"), and the old
+      # check could not see it because `podman run` puts a fresh tmpfs on /run.
+      # /usr/games is an empty directory of Fedora's `filesystem` package that
+      # no package here installs into; mounting over a directory that exists
+      # creates nothing. Prepare checks both targets exist in the base, "Check
+      # the image" compares them in the image's own tree with the base's, and
+      # "Prune RPM cache" fails if anything but dnf's repo directories landed
+      # in the cache (a package writing to /usr/games would show up there).
       #
       # INVALIDATION: a new ISO week starts an empty cache, so it cannot grow
       # without bound; within a week each run that downloaded something saves.
@@ -244,8 +256,20 @@ jobs:
           if (( $(cat "${RUNNER_TEMP}/base-pull.rc") != 0 )); then
             cat "${RUNNER_TEMP}/base-pull.log"; echo "::error::pulling ${BASE_IMAGE} failed"; exit 1
           fi
-          sudo podman run --rm "${BASE_IMAGE}" cat /etc/dnf/dnf.conf > dnf-base.conf
-          ci='keepcache=True\nsystem_cachedir=/run/ci-dnf'
+          # Both mount targets must already exist in the base: a missing one
+          # would be created by buildah and published.
+          # One test per line: in a `a && b` list only the last command can
+          # trip `set -e`.
+          if ! sudo podman run --rm "${BASE_IMAGE}" sh -euc '
+              test -d "$1"
+              test ! -L "$1"
+              test -z "$(ls -A "$1")"
+              test -f /etc/dnf/dnf.conf
+              cat /etc/dnf/dnf.conf' sh "${RPM_CACHE_TARGET}" > dnf-base.conf; then
+            echo "::error::the base has no empty ${RPM_CACHE_TARGET} or no /etc/dnf/dnf.conf to mount the RPM cache on"
+            exit 1
+          fi
+          ci="keepcache=True\nsystem_cachedir=${RPM_CACHE_TARGET}"
           if grep -q '^\[main\]' dnf-base.conf; then
             sed "/^\[main\]/a ${ci}" dnf-base.conf > dnf-ci.conf
           else
@@ -254,7 +278,7 @@ jobs:
           diff dnf-base.conf dnf-ci.conf || true
           mkdir -p rpm-cache
           echo "rpms_before=$(find rpm-cache -name '*.rpm' | wc -l)" >> "${GITHUB_OUTPUT}"
-          echo "args=--volume ${PWD}/rpm-cache:/run/ci-dnf:rw --volume ${PWD}/dnf-ci.conf:/etc/dnf/dnf.conf:ro" >> "${GITHUB_OUTPUT}"
+          echo "args=--volume ${PWD}/rpm-cache:${RPM_CACHE_TARGET}:rw --volume ${PWD}/dnf-ci.conf:/etc/dnf/dnf.conf:ro" >> "${GITHUB_OUTPUT}"
 
       - name: Build greeter artifacts
         if: steps.artifacts_cache.outputs.cache-hit != 'true'
@@ -306,12 +330,25 @@ jobs:
           TAGS: ${{ steps.metadata.outputs.tags }}
         run: |
           set -euo pipefail
-          # The RPM cache mounts must leave nothing behind.
-          sudo podman run --rm "localhost/${IMAGE_NAME}:${TAGS%% *}" \
-            sh -euc '! test -e /run/ci-dnf; cat /etc/dnf/dnf.conf' > dnf-image.conf
-          cmp dnf-base.conf dnf-image.conf
-          sudo podman run --rm "localhost/${IMAGE_NAME}:${TAGS%% *}" \
-            bash -euc 'ldd /usr/bin/tuigreet; ! ldd /usr/bin/tuigreet | grep -q "not found"; tuigreet --version'
+          IMAGE="localhost/${IMAGE_NAME}:${TAGS%% *}"
+          # The RPM cache mounts must leave nothing behind. This reads the
+          # image's own tree: inside `podman run`, /run is a fresh tmpfs and
+          # would hide a leftover there.
+          img="$(sudo podman image mount "${IMAGE}")"
+          base="$(sudo podman image mount "${BASE_IMAGE}")"
+          # (`! cmd` never trips `set -e`, so every check here is a plain test.)
+          sudo sh -euc '
+            test ! -e "$1/run/ci-dnf"
+            test -z "$(ls -A "$1/$3")"
+            test "$(stat -c "%F %a %u %g" "$1/$3")" = "$(stat -c "%F %a %u %g" "$2/$3")"
+            cmp "$1/etc/dnf/dnf.conf" "$2/etc/dnf/dnf.conf"
+          ' sh "${img}" "${base}" "${RPM_CACHE_TARGET}"
+          sudo podman image unmount "${IMAGE}" "${BASE_IMAGE}" >/dev/null
+          echo "RPM cache mounts left no trace"
+          sudo podman run --rm "${IMAGE}" bash -euc '
+            ldd /usr/bin/tuigreet
+            if ldd /usr/bin/tuigreet | grep "not found"; then exit 1; fi
+            tuigreet --version'
 
       # Re-derive the layer set from the merged filesystem.
       #
@@ -445,6 +482,10 @@ jobs:
         run: |
           set -euo pipefail
           sudo chown -R "$(id -u):$(id -g)" rpm-cache
+          # Only dnf's per-repo directories belong here. Anything else was
+          # written to ${RPM_CACHE_TARGET} by the build and is missing from the image.
+          stray="$(find rpm-cache -mindepth 1 -maxdepth 1 -regextype posix-extended \( ! -type d -o ! -regex '.*-[0-9a-f]{16}' \))"
+          if [[ -n ${stray} ]]; then echo "${stray}"; echo "::error::unexpected files in the RPM cache"; exit 1; fi
           # Keep packages only; metadata is always fetched fresh.
           find rpm-cache -mindepth 2 -maxdepth 2 ! -name packages -exec rm -rf {} +
           after="$(find rpm-cache -name '*.rpm' | wc -l)"
