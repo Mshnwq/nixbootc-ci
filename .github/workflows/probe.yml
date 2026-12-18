@@ -6,56 +6,38 @@ jobs:
     steps:
       - name: Runner
         run: |
-          lscpu | grep -E '^(Model name|CPU\(s\))'; echo "image: ${ImageOS} ${ImageVersion}"; free -m | head -2
+          lscpu | grep -E '^(Model name|CPU\(s\))'; echo "image: ${ImageOS} ${ImageVersion}"; buildah --version; podman --version
           sudo mkdir -p /var/lib/containers && sudo mount -t tmpfs -o size=15G,mode=0700 tmpfs /var/lib/containers
           sudo mkdir -p /var/lib/containers/tmp /etc/containers/containers.conf.d
           printf '[engine]\nimage_copy_tmp_dir = "/var/lib/containers/tmp"\n' | sudo tee /etc/containers/containers.conf.d/50-ci-tmp.conf
-      - name: Pull
+          sudo podman pull -q quay.io/fedora/fedora-bootc:45
+      - name: Base layout
         run: |
-          time sudo podman pull -q ghcr.io/mshnwq/nixbootc:latest
-          time sudo podman pull -q quay.io/fedora/fedora-bootc:45
-      - name: rpm-ostree help
+          m=$(sudo podman image mount quay.io/fedora/fedora-bootc:45)
+          sudo ls -la $m/run $m/var/cache $m/var/cache/libdnf5 $m/var/log 2>&1 | head -40
+          sudo cat $m/etc/dnf/dnf.conf
+          sudo podman image unmount quay.io/fedora/fedora-bootc:45
+      - name: Mount ordering
         run: |
-          sudo podman run --rm quay.io/fedora/fedora-bootc:45 sh -c 'rpm-ostree --version; rpm-ostree compose build-chunked-oci --help; ostree --version | head -3; rpm -q rpm-ostree ostree bootc dracut zstd selinux-policy'
-      - name: dracut profile
-        run: |
-          cat > /tmp/d.sh <<'EOF'
-          set -euo pipefail
-          kver=$(ls /usr/lib/modules); img=/usr/lib/modules/$kver/initramfs.img
-          echo "kver $kver"; ls -l $img; sha256sum $img
-          grep -rv '^#' /usr/lib/dracut/dracut.conf.d/ /etc/dracut.conf.d/ 2>/dev/null | grep -v ':$' || true
-          awk -F: 'NR == FNR { seen[$1] = 1; next } !seen[$1]' /etc/group /usr/lib/group > /tmp/g; cat /tmp/g >> /etc/group
-          awk -F: 'NR == FNR { seen[$1] = 1; next } !seen[$1]' /etc/passwd /usr/lib/passwd > /tmp/p; cat /tmp/p >> /etc/passwd
-          stamp() { while IFS= read -r l; do printf '%(%s)T.%s %s\n' -1 "$(date +%N | cut -c1-3)" "$l"; done; }
-          t() { local s=$(date +%s%N); "$@"; echo "TIME $(( ($(date +%s%N) - s)/1000000 ))ms: $*"; }
-          echo "--- run 1, verbose, timestamped"
-          t dracut --force --no-hostonly --reproducible --kver "$kver" /tmp/r1.img -v 2>&1 | stamp | grep -E '\*\*\*|TIME|Including module|Creating|Stripping|Hardlink|Install|squash|compress' | head -120
-          echo "--- run 2 plain"; t dracut --force --no-hostonly --reproducible --kver "$kver" /tmp/r2.img 2>/dev/null
-          sha256sum /tmp/r1.img /tmp/r2.img $img
-          echo "--- no compress"; t dracut --force --no-hostonly --reproducible --kver "$kver" --no-compress /tmp/r3.img 2>/dev/null; ls -l /tmp/r3.img
-          echo "--- zstd explicit -15 -T0"; t dracut --force --no-hostonly --reproducible --kver "$kver" --compress 'zstd -15 -q -T0' /tmp/r4.img 2>/dev/null; sha256sum /tmp/r4.img
-          echo "--- no strip"; t dracut --force --no-hostonly --reproducible --kver "$kver" --nostrip /tmp/r5.img 2>/dev/null; sha256sum /tmp/r5.img
-          echo "--- compression of the uncompressed cpio alone"
-          t sh -c '/usr/lib/dracut/skipcpio /tmp/r3.img | zstd -15 -q -T0 > /tmp/z.zst'; ls -l /tmp/z.zst
-          t sh -c '/usr/lib/dracut/skipcpio /tmp/r3.img | zstd -15 -q -T1 > /tmp/z1.zst'
-          echo "--- lsinitrd costs"
-          t lsinitrd --mod /tmp/r1.img >/dev/null
-          t lsinitrd /tmp/r1.img >/dev/null
-          t lsinitrd -f etc/group /tmp/r1.img >/dev/null
-          mkdir /tmp/u && cd /tmp/u && t lsinitrd --unpack /tmp/r1.img; find . | wc -l; du -sh .
-          echo "--- selinux rebuild"
-          grep -v '^#' /etc/selinux/semanage.conf | grep . ; ls /etc/selinux/targeted/active/modules/ 2>/dev/null | head; ls -d /var/lib/selinux/targeted 2>/dev/null || true
-          t semodule -n -s targeted -B
-          t semodule -n -s targeted -B
-          t /usr/libexec/selinux/varrun-convert.sh targeted
+          set -x
+          mkdir -p t rc && cd t
+          sudo podman run --rm quay.io/fedora/fedora-bootc:45 cat /etc/dnf/dnf.conf > ../dnf-base.conf
+          sed "/^\[main\]/a keepcache=True" ../dnf-base.conf > ../dnf-ci.conf
+          cat > Containerfile <<'EOF'
+          FROM quay.io/fedora/fedora-bootc:45
+          RUN --mount=type=cache,dst=/var/cache --mount=type=cache,dst=/var/log --mount=type=tmpfs,dst=/tmp \
+              findmnt -rn -o TARGET,SOURCE,FSTYPE | grep -E 'cache|log|dnf|/tmp' ; \
+              dnf5 -y install --setopt=install_weak_deps=False zsh >/dev/null && ls -la /var/cache /var/cache/libdnf5 && ostree container commit
+          RUN findmnt -rn -o TARGET,FSTYPE | grep -E 'cache|dnf' ; ls -la /var/cache
           EOF
-          sudo podman run --rm --tmpfs /tmp -v /tmp/d.sh:/d.sh:ro ghcr.io/mshnwq/nixbootc:latest bash /d.sh
-      - name: buildah startup
+          sudo buildah build --format oci --volume "$PWD/../rc:/var/cache/libdnf5:rw" --volume "$PWD/../dnf-ci.conf:/etc/dnf/dnf.conf:ro" -t localhost/mo . 2>&1 | grep -vE 'Copying|Writing|Storing|^\[' | tail -40
+          echo "--- host cache dir"; sudo find ../rc -maxdepth 3 | head; sudo find ../rc -name '*.rpm' | wc -l
+          m=$(sudo podman image mount localhost/mo)
+          echo "--- image /var/cache, /run"; sudo ls -la $m/var/cache $m/var/cache/libdnf5 $m/run
+          sudo cmp ../dnf-base.conf $m/etc/dnf/dnf.conf && echo "dnf.conf identical"
+      - name: Timings
         run: |
-          mkdir -p ctx/small && echo hi > ctx/small/f
-          printf 'FROM quay.io/fedora/fedora-bootc:45\nCOPY small /small\nRUN true\n' > ctx/Containerfile
-          time sudo buildah build --format oci -t localhost/t1 ctx 2>&1 | tail -2
-          head -c 600M /dev/urandom > ctx/big.bin
-          time sudo buildah build --format oci -t localhost/t2 ctx 2>&1 | tail -2
-          printf 'big.bin\n' > ctx/.containerignore
-          time sudo buildah build --format oci -t localhost/t3 ctx 2>&1 | tail -2
+          sudo podman pull -q ghcr.io/mshnwq/nixbootc:latest
+          time sudo podman run --rm ghcr.io/mshnwq/nixbootc:latest ostree container commit
+          time sudo podman run --rm ghcr.io/mshnwq/nixbootc:latest true
+          time sudo podman run --rm ghcr.io/mshnwq/nixbootc:latest bootc container lint
