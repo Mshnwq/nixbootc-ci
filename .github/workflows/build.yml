@@ -178,7 +178,51 @@ jobs:
         id: artifacts_key
         env:
           HASH: ${{ hashFiles('Containerfile', 'build_files/build-tuigreet.sh', 'build_files/tuigreet-wallpaper.patch', 'build_files/build-selinux.sh', 'build_files/selinux/**') }}
-        run: echo "key=greeter-artifacts-$(date -u +%GW%V)-${HASH}" >> "${GITHUB_OUTPUT}"
+        run: |
+          echo "key=greeter-artifacts-$(date -u +%GW%V)-${HASH}" >> "${GITHUB_OUTPUT}"
+          echo "week=$(date -u +%GW%V)" >> "${GITHUB_OUTPUT}"
+
+      # Downloaded RPMs are kept between runs; repository metadata is not, so
+      # every build still resolves against the current repos exactly as before,
+      # and dnf only uses a cached package whose checksum matches that metadata.
+      # A stale or missing cache only means downloading again.
+      #
+      # Nothing here touches the Containerfile or the image. The cache and a dnf
+      # config that enables it are bind-mounted into each RUN with `--volume`:
+      #   * /run/ci-dnf: the package cache (dnf's system_cachedir);
+      #   * /etc/dnf/dnf.conf: the base image's own file plus keepcache and the
+      #     cachedir, mounted read-only over the original.
+      # "Check the image" below fails the build if either leaves a trace.
+      #
+      # INVALIDATION: a new ISO week starts an empty cache, so it cannot grow
+      # without bound; within a week each run that downloaded something saves.
+      - name: Restore RPM cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: rpm-cache
+          key: rpms-${{ steps.artifacts_key.outputs.week }}-${{ github.run_id }}
+          restore-keys: rpms-${{ steps.artifacts_key.outputs.week }}-
+
+      - name: Prepare RPM cache mounts
+        id: rpm_mounts
+        env:
+          SOURCE_SUFFIX: ${{ matrix.source_suffix }}
+        run: |
+          set -euo pipefail
+          arg() { sed -n "s/^ARG $1=//p" Containerfile; }
+          base="$(arg SOURCE_REGISTRY)/$(arg SOURCE_IMAGE)${SOURCE_SUFFIX}:$(arg SOURCE_TAG)"
+          sudo podman pull -q "${base}" >/dev/null
+          sudo podman run --rm "${base}" cat /etc/dnf/dnf.conf > dnf-base.conf
+          ci='keepcache=True\nsystem_cachedir=/run/ci-dnf'
+          if grep -q '^\[main\]' dnf-base.conf; then
+            sed "/^\[main\]/a ${ci}" dnf-base.conf > dnf-ci.conf
+          else
+            { printf "[main]\n${ci}\n"; cat dnf-base.conf; } > dnf-ci.conf
+          fi
+          diff dnf-base.conf dnf-ci.conf || true
+          mkdir -p rpm-cache
+          echo "rpms_before=$(find rpm-cache -name '*.rpm' | wc -l)" >> "${GITHUB_OUTPUT}"
+          echo "args=--volume ${PWD}/rpm-cache:/run/ci-dnf:rw --volume ${PWD}/dnf-ci.conf:/etc/dnf/dnf.conf:ro" >> "${GITHUB_OUTPUT}"
 
       - name: Greeter artifacts cache
         id: artifacts_cache
@@ -194,6 +238,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo buildah build --format oci --jobs 2 --target artifacts-build \
+            ${{ steps.rpm_mounts.outputs.args }} \
             --build-arg "SOURCE_SUFFIX=${SOURCE_SUFFIX}" \
             --tag localhost/greeter-artifacts:ci --file ./Containerfile .
           sudo podman save --format oci-archive -o greeter-artifacts.tar localhost/greeter-artifacts:ci
@@ -223,6 +268,7 @@ jobs:
           done <<<"${LABELS}"
           sudo podman load -i greeter-artifacts.tar
           sudo buildah build --format oci \
+            ${{ steps.rpm_mounts.outputs.args }} \
             --build-arg "SOURCE_SUFFIX=${SOURCE_SUFFIX}" \
             --build-arg ARTIFACTS=localhost/greeter-artifacts:ci \
             --file ./Containerfile "${args[@]}" .
@@ -230,11 +276,15 @@ jobs:
       # The greeter may have been compiled against an earlier base of the same
       # Fedora release, so prove it still runs on this one. A missing library
       # would otherwise only show up as a dead login screen.
-      - name: Check greeter runs on this base
+      - name: Check the image
         env:
           TAGS: ${{ steps.metadata.outputs.tags }}
         run: |
           set -euo pipefail
+          # The RPM cache mounts must leave nothing behind.
+          sudo podman run --rm "localhost/${IMAGE_NAME}:${TAGS%% *}" \
+            sh -euc '! test -e /run/ci-dnf; cat /etc/dnf/dnf.conf' > dnf-image.conf
+          cmp dnf-base.conf dnf-image.conf
           sudo podman run --rm "localhost/${IMAGE_NAME}:${TAGS%% *}" \
             bash -euc 'ldd /usr/bin/tuigreet; ! ldd /usr/bin/tuigreet | grep -q "not found"; tuigreet --version'
 
@@ -364,6 +414,25 @@ jobs:
         with:
           path: blobinfo
           key: blobinfo-${{ github.run_id }}
+
+      - name: Prune RPM cache
+        id: rpm_prune
+        run: |
+          set -euo pipefail
+          sudo chown -R "$(id -u):$(id -g)" rpm-cache
+          # Keep packages only; metadata is always fetched fresh.
+          find rpm-cache -mindepth 2 -maxdepth 2 ! -name packages -exec rm -rf {} +
+          after="$(find rpm-cache -name '*.rpm' | wc -l)"
+          before="${{ steps.rpm_mounts.outputs.rpms_before }}"
+          echo "rpm cache: ${before} -> ${after} packages, $(du -sh rpm-cache | cut -f1)"
+          if (( after > before )); then echo "changed=true" >> "${GITHUB_OUTPUT}"; fi
+
+      - name: Store RPM cache
+        if: steps.rpm_prune.outputs.changed == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: rpm-cache
+          key: rpms-${{ steps.artifacts_key.outputs.week }}-${{ github.run_id }}
 
       # This section is optional and only needs to be enabled if you plan on distributing
       - name: Install Cosign
