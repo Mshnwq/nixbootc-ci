@@ -102,6 +102,26 @@ jobs:
         if: steps.space.outputs.low == 'true'
         uses: ublue-os/remove-unwanted-software@695eb75bc387dbcd9685a8e72d23439d8686cba6
 
+      # Root's image store in RAM. Pull, commit and the rechunk are I/O bound
+      # on the runner's disk; measured on the same CPU model, rechunk went from
+      # 53s to 44s, and on a slower-disk runner from 79s to 52s. Peak use is
+      # ~8.5 GB including a cold greeter build, against 16 GB of RAM (tmpfs pages
+      # can also swap). Runners with less RAM keep the store on disk.
+      - name: Keep image storage in memory
+        run: |
+          mem="$(awk '/MemTotal/ {print int($2 / 1048576)}' /proc/meminfo)"
+          if (( mem >= 14 )); then
+            sudo mkdir -p /var/lib/containers
+            sudo mount -t tmpfs -o size=15G,mode=0700 tmpfs /var/lib/containers
+            sudo mkdir -p /var/lib/containers/tmp /etc/containers/containers.conf.d
+            printf '[engine]\nimage_copy_tmp_dir = "/var/lib/containers/tmp"\n' \
+              | sudo tee /etc/containers/containers.conf.d/50-ci-tmp.conf >/dev/null
+          else
+            echo "::notice::${mem} GB of RAM; image storage stays on disk"
+          fi
+          sudo df -h /var/lib/containers
+          lscpu | grep -E '^(Model name|CPU\(s\))'
+
       - name: Get current date
         id: date
         run: |
