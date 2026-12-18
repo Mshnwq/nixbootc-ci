@@ -4,25 +4,10 @@ jobs:
   p:
     runs-on: ubuntu-24.04
     steps:
-      - name: countme through buildah build --volume
+      - name: /var/lib/dnf in published images
         run: |
-          set -u
-          B=quay.io/fedora/fedora-bootc:45
-          sudo podman pull -q $B >/dev/null
-          sudo podman run --rm $B cat /etc/dnf/dnf.conf > base.conf
-          sed "/^\[main\]/a keepcache=True\nsystem_cachedir=/run/ci-dnf" base.conf > ci.conf
-          printf 'FROM %s\nRUN dnf5 install -y --setopt=install_weak_deps=False stow >/dev/null\n' $B > Plain
-          printf 'FROM %s\nRUN --mount=type=cache,dst=/var/cache dnf5 install -y --setopt=install_weak_deps=False stow >/dev/null\n' $B > WithCacheMount
-          show() { echo "   repos dir: $(sudo podman run --rm $1 sh -c 'find /var/lib/dnf -name countme | sort | tr "\n" " "')"; }
-          V="-v $PWD/cache:/run/ci-dnf:rw -v $PWD/ci.conf:/etc/dnf/dnf.conf:ro"
-          echo "== A plain, no mounts";                 sudo buildah build -q -f Plain -t a . >/dev/null; show a
-          mkdir -p cache
-          echo "== B mounts, empty cache";              sudo buildah build -q $V -f Plain -t b . >/dev/null; show b
-          echo "   cache: $(sudo find cache -name '*.rpm' | wc -l) rpms"
-          sudo find cache -mindepth 2 -maxdepth 2 ! -name packages -exec rm -rf {} +
-          echo "== C mounts, packages-only cache (CI)"; sudo buildah build -q $V -f Plain -t c . >/dev/null; show c
-          sudo find cache -mindepth 2 -maxdepth 2 ! -name packages -exec rm -rf {} +
-          echo "== D like C + Containerfile cache mount"; sudo buildah build -q $V -f WithCacheMount -t d . >/dev/null; show d
-          sudo rm -rf cache; mkdir cache
-          echo "== E like B + Containerfile cache mount"; sudo buildah build -q $V -f WithCacheMount -t e . >/dev/null; show e
-          echo "== F no mounts + Containerfile cache mount"; sudo buildah build -q -f WithCacheMount -t f . >/dev/null; show f
+          for t in 37aaff7 aab156e 4c07d4d; do
+            sudo podman pull -q ghcr.io/mshnwq/nixbootc-ci:$t >/dev/null || { echo "== $t: pull failed"; continue; }
+            echo "== $t revision $(sudo podman image inspect ghcr.io/mshnwq/nixbootc-ci:$t --format '{{index .Labels "org.opencontainers.image.revision"}}' | cut -c1-7)"
+            sudo podman run --rm ghcr.io/mshnwq/nixbootc-ci:$t sh -c 'find /var/lib/dnf 2>/dev/null | sort | sed "s/^/   /"; echo "   var/cache: $(ls -ld /var/cache 2>&1 | cut -c1-30)"'
+          done
