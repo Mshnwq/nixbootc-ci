@@ -11,24 +11,14 @@ jobs:
           sudo mkdir -p /var/lib/containers/tmp /etc/containers/containers.conf.d
           printf '[engine]\nimage_copy_tmp_dir = "/var/lib/containers/tmp"\n' | sudo tee /etc/containers/containers.conf.d/50-ci-tmp.conf
           sudo podman pull -q quay.io/fedora/fedora-bootc:45
-      - name: Storage and commit
-        run: |
-          sudo podman info --format '{{json .Store.GraphStatus}}'; echo
-          c=$(sudo buildah from -q quay.io/fedora/fedora-bootc:45)
-          time sudo buildah run $c -- sh -c 'cp -a /usr/lib64 /usr/lib64.copy && cp -a /usr/share /usr/share.copy && du -sh /usr/lib64.copy /usr/share.copy'
-          time sudo buildah commit -q --format oci $c localhost/committest >/dev/null
-          time sudo buildah commit -q --format oci --squash $c localhost/committest2 >/dev/null
-      - name: Rechunk CPU
+      - name: SELinux varrun
         run: |
           sudo podman pull -q ghcr.io/mshnwq/nixbootc:latest >/dev/null
-          vmstat 2 > vmstat.txt & v=$!
-          time sudo podman run --rm --privileged --security-opt label=disable \
-            -v /var/lib/containers/storage:/var/lib/containers/storage quay.io/fedora/fedora-bootc:45 \
-            rpm-ostree compose build-chunked-oci --bootc --format-version=2 \
-            --from ghcr.io/mshnwq/nixbootc:latest --output containers-storage:localhost/rc:1 2>&1 | while IFS= read -r l; do echo "$(date +%T.%N | cut -c1-12) $l"; done
-          kill $v; cat vmstat.txt
-          time sudo podman run --rm --privileged --security-opt label=disable \
-            -v /var/lib/containers/storage:/var/lib/containers/storage -v /tmp/oci:/out quay.io/fedora/fedora-bootc:45 \
-            rpm-ostree compose build-chunked-oci --bootc --format-version=2 \
-            --from ghcr.io/mshnwq/nixbootc:latest --output oci:/out/x 2>&1 | tail -2
-          sudo sh -c 'cd /tmp/oci/x && cat index.json; ls blobs/sha256 | head -3; file blobs/sha256/$(ls -S blobs/sha256 | head -1)'
+          sudo podman run --rm ghcr.io/mshnwq/nixbootc:latest sh -c '
+            S=/etc/selinux/targeted/active/modules
+            echo "--- extra_varrun cil"; cat $S/400/extra_varrun/cil 2>/dev/null || echo none
+            echo "--- /var/run lines in file_contexts"; grep -c "^/var/run" /etc/selinux/targeted/contexts/files/file_contexts
+            for m in greetd flatpak waydroid; do
+              echo "--- $m: filecon /var/run in module cil"; grep -o "filecon \"/var/run[^\"]*\"" $S/200/$m/cil | head; done
+            echo "--- commit_num"; od -An -tu4 /etc/selinux/targeted/active/commit_num
+            echo "--- semodule -lfull | head"; semodule -lfull | grep -E "greetd|flatpak|waydroid|extra_varrun|kmscon"'
