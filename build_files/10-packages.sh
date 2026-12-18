@@ -13,6 +13,12 @@ dnf_install() {
     "$@"
 }
 
+# One policy rebuild for all the *-selinux packages below; see semodule-defer.sh.
+# shellcheck source=build_files/semodule-defer.sh
+source "$(dirname "$(readlink -f "$0")")/semodule-defer.sh"
+semodule_defer_start
+trap 'mv -f /tmp/semodule-defer/semodule.real /usr/sbin/semodule 2>/dev/null || true' EXIT
+
 # NOTE: no third-party repos are enabled here, on purpose.
 #
 # This image used to pull `cliphist` from the solopasha/hyprland COPR, because
@@ -373,3 +379,6 @@ dnf_install NetworkManager-wifi wireless-regdb
 # ours: system_files/usr/share/plymouth/themes/spinner/watermark.png. Bazzite
 # does the same thing. 50-initramfs.sh puts it all in the initramfs.
 dnf_install plymouth plymouth-system-theme
+
+semodule_defer_finish
+trap - EXIT
