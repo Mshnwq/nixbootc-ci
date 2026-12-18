@@ -126,6 +126,16 @@ jobs:
           ( set +e; timeout 900 sudo podman pull -q "${base}" > "${RUNNER_TEMP}/base-pull.log" 2>&1
             echo $? > "${RUNNER_TEMP}/base-pull.rc" ) < /dev/null > /dev/null 2>&1 &
 
+      # This section is optional and only needs to be enabled if you plan on distributing
+      # Installed here, while the base image pull runs in the background:
+      # "Prepare RPM cache mounts" waits for that pull anyway, so these
+      # seconds come off the job instead of being added after the push.
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@faadad0cce49287aee09b3a48701e75088a2c6ad # v4.0.0
+        if: github.event_name != 'pull_request'
+        with:
+          cosign-release: "v2.6.1"
+
       # The same script you run locally as `preflight`, so CI and local cannot
       # drift. It runs before anything is built, and a failure stops the job,
       # so nothing is published over a red lint. It used to be a job of its own
@@ -518,13 +528,6 @@ jobs:
         with:
           path: rpm-cache
           key: rpms-${{ steps.artifacts_key.outputs.week }}-${{ github.run_id }}
-
-      # This section is optional and only needs to be enabled if you plan on distributing
-      - name: Install Cosign
-        uses: sigstore/cosign-installer@faadad0cce49287aee09b3a48701e75088a2c6ad # v4.0.0
-        if: github.event_name != 'pull_request'
-        with:
-          cosign-release: "v2.6.1"
 
       # SHADOW ONLY: the shadow repo has no SIGNING_SECRET. A throwaway key
       # makes the sign step below do exactly production's work.
