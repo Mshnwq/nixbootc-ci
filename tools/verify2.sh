@@ -22,7 +22,7 @@ build() { # dir target name [extra args]
     || { tail -40 "build-$n.log"; exit 1; }
 }
 # Greeter artifacts once, from the candidate's Containerfile, used by both.
-build "$CD" "$CT" art --jobs 3 --target artifacts-build -t localhost/greeter-artifacts:ci
+build "$CD" "$CT" art --jobs 1 --target artifacts-build -t localhost/greeter-artifacts:ci
 # Warm-up so both measured builds start from a cache with every package, in
 # the state each ref's own CI leaves it: base (v2) deletes metadata after a
 # build; cand (v2.1) keeps it and dates it 1970 so dnf re-validates it.
