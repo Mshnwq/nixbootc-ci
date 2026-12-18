@@ -16,8 +16,8 @@ jobs:
           sudo podman pull -q ghcr.io/mshnwq/nixbootc:latest >/dev/null
           sudo podman run --rm ghcr.io/mshnwq/nixbootc:latest sh -c '
             S=/etc/selinux/targeted/active/modules
-            echo "--- extra_varrun cil"; cat $S/400/extra_varrun/cil 2>/dev/null || echo none
-            echo "--- /var/run lines in file_contexts"; grep -c "^/var/run" /etc/selinux/targeted/contexts/files/file_contexts
+            echo "--- extra_varrun cil"; bzcat $S/400/extra_varrun/cil 2>/dev/null || cat $S/400/extra_varrun/cil
+            echo "--- /var/run lines in file_contexts"; grep "^/var/run" /etc/selinux/targeted/contexts/files/file_contexts; echo "--- /run/greetd lines"; grep "^/run/greetd\|^/run/flatpak\|^/run/waydroid" /etc/selinux/targeted/contexts/files/file_contexts
             for m in greetd flatpak waydroid; do
               echo "--- $m: filecon /var/run in module cil"; grep -o "filecon \"/var/run[^\"]*\"" $S/200/$m/cil | head; done
             echo "--- commit_num"; od -An -tu4 /etc/selinux/targeted/active/commit_num
