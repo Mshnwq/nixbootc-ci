@@ -458,14 +458,18 @@ jobs:
           cd "$RUNNER_TEMP" && cosign generate-key-pair >/dev/null
           { echo 'SHADOW_COSIGN_KEY<<EOF_KEY'; cat cosign.key; echo 'EOF_KEY'; } >> "$GITHUB_ENV"
 
+      # Every tag points at the one digest the push step checked, and a cosign
+      # signature belongs to a digest, not to a tag: signing once covers every
+      # tag. It used to sign once per tag, which stored three signatures of
+      # the same digest and resolved each tag again over the network.
       - name: Sign container image
         if: github.event_name != 'pull_request'
         run: |
+          set -euo pipefail
           IMAGE_FULL="${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_NAME }}"
-          for tag in ${{ steps.metadata.outputs.tags }}; do
-            cosign sign -y --key env://COSIGN_PRIVATE_KEY $IMAGE_FULL:$tag
-          done
+          test -n "${DIGEST}"
+          cosign sign -y --key env://COSIGN_PRIVATE_KEY "${IMAGE_FULL}@${DIGEST}"
         env:
-          TAGS: ${{ steps.push.outputs.digest }}
+          DIGEST: ${{ steps.push.outputs.digest }}
           COSIGN_EXPERIMENTAL: false
           COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET || env.SHADOW_COSIGN_KEY }}
