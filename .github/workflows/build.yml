@@ -295,7 +295,11 @@ jobs:
           SOURCE_SUFFIX: ${{ matrix.source_suffix }}
         run: |
           set -euo pipefail
-          sudo buildah build --format oci --jobs 2 --target artifacts-build \
+          # --jobs 1: the three compile stages share the one RPM cache, and two
+          # dnf processes writing the same cache directory at once fail
+          # ("primary data not present"; seen in run 50399757865). Running
+          # them in parallel saved ~13s, once a week.
+          sudo buildah build --format oci --jobs 1 --target artifacts-build \
             ${{ steps.rpm_mounts.outputs.args }} \
             --build-arg "SOURCE_SUFFIX=${SOURCE_SUFFIX}" \
             --tag localhost/greeter-artifacts:ci --file ./Containerfile .
