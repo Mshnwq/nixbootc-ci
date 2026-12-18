@@ -11,12 +11,12 @@ set -xeuo pipefail
 # (~29 MB compressed) across this package set, with no functional loss.
 # %license files are NOT affected -- modern RPM keeps them under nodocs,
 # which matters because this image is published publicly.
-#
-# dnf_install only collects names; the one transaction at the end of this file
-# installs them. A transaction per call cost ~70s of repeated solving, scriptlets
-# and triggers for the same package set.
-packages=()
-dnf_install() { packages+=("$@"); }
+dnf_install() {
+  dnf5 install -y \
+    --setopt=install_weak_deps=False \
+    --setopt=tsflags=nodocs \
+    "$@"
+}
 
 # GL. NixGL wraps the *system* driver, so Hyprland-from-Nix needs mesa present
 # on the host image even though Hyprland itself comes from Nix.
@@ -62,8 +62,3 @@ dnf_install polkit
 # is why -- add liberation-mono-fonts (1.2 MB) or declare it on the Nix side.
 dnf_install liberation-sans-fonts
 #dnf_install google-noto-sans-fonts dejavu-sans-fonts
-
-dnf5 install -y \
-  --setopt=install_weak_deps=False \
-  --setopt=tsflags=nodocs \
-  "${packages[@]}"

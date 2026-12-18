@@ -6,12 +6,12 @@ set -xeuo pipefail
 # (~29 MB compressed) across this package set, with no functional loss.
 # %license files are NOT affected -- modern RPM keeps them under nodocs,
 # which matters because this image is published publicly.
-#
-# dnf_install only collects names; the one transaction at the end of this file
-# installs them. A transaction per call cost ~70s of repeated solving, scriptlets
-# and triggers for the same package set.
-packages=()
-dnf_install() { packages+=("$@"); }
+dnf_install() {
+  dnf5 install -y \
+    --setopt=install_weak_deps=False \
+    --setopt=tsflags=nodocs \
+    "$@"
+}
 
 # NOTE: no third-party repos are enabled here, on purpose.
 #
@@ -356,8 +356,3 @@ dnf_install iwlwifi-mvm-firmware
 # runtime plugin loaded by name, which nothing links, so its absence is
 # silent until the feature is used.
 dnf_install NetworkManager-wifi wireless-regdb
-
-dnf5 install -y \
-  --setopt=install_weak_deps=False \
-  --setopt=tsflags=nodocs \
-  "${packages[@]}"
