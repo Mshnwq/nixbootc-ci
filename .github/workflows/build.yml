@@ -288,7 +288,12 @@ jobs:
             echo "::error::the base has no empty ${RPM_CACHE_TARGET} or no /etc/dnf/dnf.conf to mount the RPM cache on"
             exit 1
           fi
-          ci="keepcache=True\nsystem_cachedir=${RPM_CACHE_TARGET}"
+          # max_parallel_downloads: dnf's default is 3, and a cold cache
+          # downloads ~300 small packages over 23 transactions at 3-10 MiB/s,
+          # waiting on round trips (shadow run 50407993555). It changes how
+          # packages are fetched, not which ones: every RPM is still checked
+          # against its repo's GPG key and checksum.
+          ci="keepcache=True\nsystem_cachedir=${RPM_CACHE_TARGET}\nmax_parallel_downloads=10"
           if grep -q '^\[main\]' dnf-base.conf; then
             sed "/^\[main\]/a ${ci}" dnf-base.conf > dnf-ci.conf
           else
