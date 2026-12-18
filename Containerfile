@@ -56,16 +56,20 @@ FROM scratch AS artifacts-build
 COPY --from=tuigreet-build /out /tuigreet
 COPY --from=selinux-build /out /selinux
 
-FROM ${ARTIFACTS} AS artifacts
 
 # Base Image
 FROM ${SOURCE_REGISTRY}/${SOURCE_IMAGE}${SOURCE_SUFFIX}:${SOURCE_TAG}
 
 # Built artifacts copied in before build.sh; 20-system-files.sh checks the
 # tuigreet binary and loads the SELinux module.
-COPY --from=artifacts /tuigreet/tuigreet /usr/bin/tuigreet
-COPY --from=artifacts /tuigreet/LICENSE /usr/share/licenses/tuigreet/LICENSE
-COPY --from=artifacts /selinux/greetd_kmscon.pp /usr/share/selinux/targeted/greetd_kmscon.pp
+# Copied straight from ${ARTIFACTS} rather than through an alias stage
+# (`FROM ${ARTIFACTS} AS artifacts`): buildah 1.33 removes stage images during
+# cleanup, and an alias of a loaded image failed one CI build that way with
+# "identifier is not an image" after the image was already tagged.
+ARG ARTIFACTS
+COPY --from=${ARTIFACTS} /tuigreet/tuigreet /usr/bin/tuigreet
+COPY --from=${ARTIFACTS} /tuigreet/LICENSE /usr/share/licenses/tuigreet/LICENSE
+COPY --from=${ARTIFACTS} /selinux/greetd_kmscon.pp /usr/share/selinux/targeted/greetd_kmscon.pp
 
 RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
     --mount=type=cache,dst=/var/cache \
