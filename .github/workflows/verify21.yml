@@ -1,9 +1,10 @@
 name: verify-2.1
-on: { push: { branches: [verify-2.1] }, workflow_dispatch: {} }
+on: { push: { branches: [verify-sel] }, workflow_dispatch: {} }
 env:
-  BASE_REF: v2.1-baseline
-  BASE_TARGET: /run/ci-dnf
-  CAND_REF: v2.1
+  BASE_REF: v2.1
+  BASE_KEEPS_METADATA: "1"
+  BASE_TARGET: /usr/games
+  CAND_REF: v2.1-selinux
   CAND_TARGET: /usr/games
 jobs:
   compare:
