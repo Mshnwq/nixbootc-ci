@@ -209,10 +209,16 @@ jobs:
           echo "key=greeter-artifacts-$(date -u +%GW%V)-${HASH}" >> "${GITHUB_OUTPUT}"
           echo "week=$(date -u +%GW%V)" >> "${GITHUB_OUTPUT}"
 
-      # Downloaded RPMs are kept between runs; repository metadata is not, so
-      # every build still resolves against the current repos exactly as before,
-      # and dnf only uses a cached package whose checksum matches that metadata.
-      # A stale or missing cache only means downloading again.
+      # Downloaded RPMs and repository metadata are kept between runs. Before
+      # each build every cached file is dated 1970, so dnf treats all metadata
+      # as expired and checks each repo's metalink (a few KiB, from
+      # mirrors.fedoraproject.org over HTTPS) before using it: metadata whose
+      # repomd checksum still matches is reused, anything else is downloaded
+      # again. Every build therefore resolves against the current repos
+      # exactly as before, and dnf only uses a cached package whose checksum
+      # matches that metadata. A stale or missing cache only means
+      # downloading again. (Measured: the metalink check is ~60 KiB against
+      # ~45 MiB of metadata, most of it the release repo, which never changes.)
       #
       # Nothing here touches the Containerfile or the image. The cache and a dnf
       # config that enables it are bind-mounted into each RUN with `--volume`:
@@ -277,7 +283,10 @@ jobs:
           fi
           diff dnf-base.conf dnf-ci.conf || true
           mkdir -p rpm-cache
+          # Expire every cached file; see "Restore RPM cache".
+          find rpm-cache -mindepth 1 -exec touch -h -d @1 {} +
           echo "rpms_before=$(find rpm-cache -name '*.rpm' | wc -l)" >> "${GITHUB_OUTPUT}"
+          echo "repos_before=$(find rpm-cache -name repomd.xml | wc -l)" >> "${GITHUB_OUTPUT}"
           echo "args=--volume ${PWD}/rpm-cache:${RPM_CACHE_TARGET}:rw --volume ${PWD}/dnf-ci.conf:/etc/dnf/dnf.conf:ro" >> "${GITHUB_OUTPUT}"
 
       - name: Build greeter artifacts
@@ -486,12 +495,15 @@ jobs:
           # written to ${RPM_CACHE_TARGET} by the build and is missing from the image.
           stray="$(find rpm-cache -mindepth 1 -maxdepth 1 -regextype posix-extended \( ! -type d -o ! -regex '.*-[0-9a-f]{16}' \))"
           if [[ -n ${stray} ]]; then echo "${stray}"; echo "::error::unexpected files in the RPM cache"; exit 1; fi
-          # Keep packages only; metadata is always fetched fresh.
-          find rpm-cache -mindepth 2 -maxdepth 2 ! -name packages -exec rm -rf {} +
           after="$(find rpm-cache -name '*.rpm' | wc -l)"
           before="${{ steps.rpm_mounts.outputs.rpms_before }}"
           echo "rpm cache: ${before} -> ${after} packages, $(du -sh rpm-cache | cut -f1)"
-          if (( after > before )); then echo "changed=true" >> "${GITHUB_OUTPUT}"; fi
+          # Save when packages were added, or when the restored cache had no
+          # metadata yet (it holds packages only until a run saves both).
+          repos="$(find rpm-cache -name repomd.xml | wc -l)"
+          if (( after > before || repos > ${{ steps.rpm_mounts.outputs.repos_before }} )); then
+            echo "changed=true" >> "${GITHUB_OUTPUT}"
+          fi
 
       - name: Store RPM cache
         if: steps.rpm_prune.outputs.changed == 'true'
