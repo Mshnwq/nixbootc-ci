@@ -28,13 +28,30 @@ for v in base opt; do
   sudo podman image inspect localhost/cmp:$v-rc --format '{{len .RootFS.Layers}} layers' | sed "s/^/$v: /"
 done
 
+set +o pipefail
+noise='^/sysroot/ostree/repo/objects/|^/etc/hosts |^/etc/hostname |^/etc/resolv.conf '
 report() {
   local name=$1
-  if diff -q "$name-base.txt" "$name-opt.txt" >/dev/null; then
-    echo "== $name: IDENTICAL ($(wc -l < "$name-base.txt") lines)"
+  grep -vE "$noise" "$name-base.txt" > "$name-base.f"; grep -vE "$noise" "$name-opt.txt" > "$name-opt.f"
+  if cmp -s "$name-base.f" "$name-opt.f"; then
+    echo "== $name: IDENTICAL ($(wc -l < "$name-base.f") lines, ostree objects and podman-injected files excluded)"
   else
-    echo "== $name: $(diff "$name-base.txt" "$name-opt.txt" | grep -c '^[<>]') differing lines"
-    diff "$name-base.txt" "$name-opt.txt" | grep '^[<>]' | head -40
+    echo "== $name: $(diff "$name-base.f" "$name-opt.f" | grep -c '^[<>]') differing lines (ostree objects and podman-injected files excluded)"
+    diff "$name-base.f" "$name-opt.f" | grep '^[<>]' | head -150 || true
   fi
 }
 for n in rpm files caps sha; do report $n; done
+echo "== content diffs of account and SELinux files"
+for f in /etc/passwd /etc/group /etc/shadow /etc/gshadow /etc/passwd- /etc/group- /etc/subuid /etc/subgid \
+         /etc/selinux/targeted/active/modules/400/extra_varrun/cil; do
+  sudo podman run --rm localhost/cmp:base-rc cat "$f" > a.txt 2>/dev/null || echo "(missing)" > a.txt
+  sudo podman run --rm localhost/cmp:opt-rc cat "$f" > b.txt 2>/dev/null || echo "(missing)" > b.txt
+  if [[ $f == */shadow* || $f == */gshadow* ]]; then
+    # names and field layout only; hashes are irrelevant here (system accounts are locked)
+    cut -d: -f1,3- a.txt > a2.txt; cut -d: -f1,3- b.txt > b2.txt; mv a2.txt a.txt; mv b2.txt b.txt
+  fi
+  if cmp -s a.txt b.txt; then echo "-- $f: identical"; else echo "-- $f:"; diff a.txt b.txt || true; fi
+done
+echo "== uid/gid sets (sorted by name)"
+for v in base opt; do sudo podman run --rm localhost/cmp:$v-rc sh -c 'cut -d: -f1,3,4 /etc/passwd /usr/lib/passwd 2>/dev/null | sort' > ids-$v.txt; done
+diff ids-base.txt ids-opt.txt && echo "uid/gid: IDENTICAL ($(wc -l < ids-base.txt) accounts)" || true
