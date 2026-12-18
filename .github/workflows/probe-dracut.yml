@@ -22,7 +22,7 @@ jobs:
             s=$(date +%s.%N); dracut -q --force --no-hostonly --reproducible --kver $kver /tmp/t.img "$@" 2>/dev/null; e=$(date +%s.%N)
             sz=$(stat -c %s /tmp/t.img)
             ds=$(date +%s.%N); /usr/lib/dracut/skipcpio /tmp/t.img | $DEC > /dev/null 2>&1; de=$(date +%s.%N)
-            printf '%-22s build %6.1fs  size %6.1f MiB  decompress %5.2fs\n' "$label" $(echo "$e - $s" | bc) $(echo "$sz/1048576" | bc -l) $(echo "$de - $ds" | bc)
+            python3 -c "import sys;l,s,e,ds,de,z=sys.argv[1:];print('%-22s build %6.1fs  size %6.1f MiB  decompress %5.2fs'%(l,float(e)-float(s),int(z)/1048576,float(de)-float(ds)))" "$label" $s $e $ds $de $sz
           }
           for i in 1 2; do
             DEC='zstd -dc' run "default (as shipped)"
