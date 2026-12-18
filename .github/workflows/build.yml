@@ -28,7 +28,7 @@ env:
   DEFAULT_TAG: "latest"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref || github.run_id }}-${{ inputs.brand_name}}-${{ inputs.stream_name }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.run_id }}-${{ inputs.brand_name}}-${{ inputs.stream_name }}
   cancel-in-progress: true
 
 jobs:
@@ -121,6 +121,10 @@ jobs:
           fi
           sudo df -h /var/lib/containers
           lscpu | grep -E '^(Model name|CPU\(s\))'
+          # SHADOW ONLY: runner facts for the timing tables.
+          echo "runner image: ${ImageOS:-?} ${ImageVersion:-?}"
+          free -m | head -2
+          df -BG --output=avail / | tail -1 | sed 's/^/free on \/: /'
 
       - name: Get current date
         id: date
@@ -140,9 +144,12 @@ jobs:
         with:
           # This generates all the tags for your image, you can add custom tags here too!
           tags: |
-            type=raw,value=${{ env.DEFAULT_TAG }}
-            type=raw,value=${{ env.SHORT_SHA }}
-            type=raw,value={{date 'YYYYMMDD'}}
+            # SHADOW ONLY: three tags unique to this run, so concurrent paired
+            # runs do not move each other's tags (the push step checks every
+            # tag resolves to its own digest). Same push work as production.
+            type=raw,value=${{ github.run_id }}-${{ env.DEFAULT_TAG }}
+            type=raw,value=${{ github.run_id }}-${{ env.SHORT_SHA }}
+            type=raw,value=${{ github.run_id }}-{{date 'YYYYMMDD'}}
             type=sha,enable=${{ github.event_name == 'pull_request' }}
             type=ref,event=pr
           labels: |
@@ -312,7 +319,7 @@ jobs:
       # image on error would look like success and quietly cost 385 MiB.
       - name: Rechunk image
         id: rechunk
-        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        if: github.event_name != 'pull_request'
         run: |
           set -euxo pipefail
           FIRST_TAG="$(echo '${{ steps.metadata.outputs.tags }}' | awk '{print $1}')"
@@ -335,7 +342,7 @@ jobs:
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        if: github.event_name != 'pull_request'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -353,7 +360,7 @@ jobs:
       # Newest entry wins (restore-keys); every run saves its own.
       - name: Restore registry blob memory
         id: blobinfo
-        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        if: github.event_name != 'pull_request'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: blobinfo
@@ -361,7 +368,7 @@ jobs:
           restore-keys: blobinfo-
 
       - name: Seed podman blob memory
-        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch && steps.blobinfo.outputs.cache-matched-key != ''
+        if: github.event_name != 'pull_request' && steps.blobinfo.outputs.cache-matched-key != ''
         run: |
           sudo mkdir -p /var/lib/containers/cache
           # The database and its WAL/SHM companions travel together, or the
@@ -372,7 +379,7 @@ jobs:
       # One upload, then the other tags are pointed at that digest inside the
       # registry instead of pushing the same image once per tag.
       - name: Push To GHCR
-        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        if: github.event_name != 'pull_request'
         id: push
         env:
           TAGS: ${{ steps.metadata.outputs.tags }}
@@ -395,7 +402,7 @@ jobs:
           echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
 
       - name: Save registry blob memory
-        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch && success()
+        if: github.event_name != 'pull_request' && success()
         run: |
           # Optional by design: without it the next push is slower, not wrong.
           # A failure is still reported, as a warning on the run.
@@ -409,7 +416,7 @@ jobs:
           fi
 
       - name: Store registry blob memory
-        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch && success()
+        if: github.event_name != 'pull_request' && success()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: blobinfo
@@ -437,12 +444,22 @@ jobs:
       # This section is optional and only needs to be enabled if you plan on distributing
       - name: Install Cosign
         uses: sigstore/cosign-installer@faadad0cce49287aee09b3a48701e75088a2c6ad # v4.0.0
-        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        if: github.event_name != 'pull_request'
         with:
           cosign-release: "v2.6.1"
 
+      # SHADOW ONLY: the shadow repo has no SIGNING_SECRET. A throwaway key
+      # makes the sign step below do exactly production's work.
+      - name: Throwaway signing key (shadow only)
+        if: github.event_name != 'pull_request'
+        env:
+          COSIGN_PASSWORD: ""
+        run: |
+          cd "$RUNNER_TEMP" && cosign generate-key-pair >/dev/null
+          { echo 'SHADOW_COSIGN_KEY<<EOF_KEY'; cat cosign.key; echo 'EOF_KEY'; } >> "$GITHUB_ENV"
+
       - name: Sign container image
-        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        if: github.event_name != 'pull_request'
         run: |
           IMAGE_FULL="${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_NAME }}"
           for tag in ${{ steps.metadata.outputs.tags }}; do
@@ -451,4 +468,4 @@ jobs:
         env:
           TAGS: ${{ steps.push.outputs.digest }}
           COSIGN_EXPERIMENTAL: false
-          COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}
+          COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET || env.SHADOW_COSIGN_KEY }}
