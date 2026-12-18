@@ -3,7 +3,7 @@ on: { push: { branches: [verify-2.1] }, workflow_dispatch: {} }
 env:
   BASE_REF: v2.1-baseline
   BASE_TARGET: /run/ci-dnf
-  CAND_REF: v2.1-full
+  CAND_REF: v2.1
   CAND_TARGET: /usr/games
 jobs:
   compare:
