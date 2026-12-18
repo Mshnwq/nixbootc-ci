@@ -11,6 +11,13 @@ jobs:
           sudo mkdir -p /var/lib/containers/tmp /etc/containers/containers.conf.d
           printf '[engine]\nimage_copy_tmp_dir = "/var/lib/containers/tmp"\n' | sudo tee /etc/containers/containers.conf.d/50-ci-tmp.conf
           sudo podman pull -q quay.io/fedora/fedora-bootc:45
+      - name: grub fonts and initramfs vs production
+        run: |
+          for img in ghcr.io/mshnwq/nixbootc:latest ghcr.io/mshnwq/nixbootc-ci:50410351877-latest; do
+            sudo podman pull -q "$img" >/dev/null
+            echo "== $img"
+            sudo podman run --rm "$img" sh -c 'cd /usr/share/mshnwq-os/grub/fonts && sha256sum * ; sha256sum /usr/lib/modules/*/initramfs.img /usr/bin/tuigreet /usr/share/selinux/targeted/greetd_kmscon.pp'
+          done
       - name: lsinitrd unpack equivalence
         run: |
           sudo podman pull -q ghcr.io/mshnwq/nixbootc:latest >/dev/null
