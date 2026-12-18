@@ -11,6 +11,13 @@ jobs:
           sudo mkdir -p /var/lib/containers/tmp /etc/containers/containers.conf.d
           printf '[engine]\nimage_copy_tmp_dir = "/var/lib/containers/tmp"\n' | sudo tee /etc/containers/containers.conf.d/50-ci-tmp.conf
           sudo podman pull -q quay.io/fedora/fedora-bootc:45
+      - name: greetd.run label
+        run: |
+          for img in ghcr.io/mshnwq/nixbootc:latest ghcr.io/mshnwq/nixbootc-ci:50410351811-latest; do
+            sudo podman pull -q "$img" >/dev/null
+            echo "== $img"
+            sudo podman run --rm "$img" sh -c 'grep -E "^/(var/)?run/greetd" /etc/selinux/targeted/contexts/files/file_contexts | tr "\t" " "; for p in /run/greetd.run /var/run/greetd.run /run/greetd-1.sock /run/greetdXrun; do printf "%s -> " $p; matchpathcon -n $p 2>&1 || selabel_lookup -b file -k $p 2>&1; done'
+          done
       - name: grub fonts and initramfs vs production
         run: |
           for img in ghcr.io/mshnwq/nixbootc-ci:50410351732-latest ghcr.io/mshnwq/nixbootc-ci:50394382922-latest; do
