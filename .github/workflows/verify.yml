@@ -1,0 +1,14 @@
+name: verify
+on: { push: { branches: [verify] }, workflow_dispatch: {} }
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with: { ref: baseline, path: base }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with: { ref: opt, path: opt }
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with: { ref: verify, path: v }
+      - name: Compare
+        run: bash v/tools/verify.sh
