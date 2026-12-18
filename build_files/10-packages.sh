@@ -358,15 +358,24 @@ dnf_install iwlwifi-mvm-firmware
 dnf_install NetworkManager-wifi wireless-regdb
 
 # Fingerprint login. The reader is an ELAN 04f3:0c03, which libfprint's `elan`
-# driver supports. Only the software was missing: authselect's
-# `with-fingerprint` already puts pam_fprintd.so in system-auth, so without
-# fprintd-pam every sudo and login logs "unable to dlopen pam_fprintd.so" and
-# falls through to the password. 2 MiB with libfprint.
+# driver supports. 2 MiB with libfprint.
 #
 # System packages, not Nix: fprintd is a D-Bus system service with its own
 # SELinux domain, and PAM loads the module from /usr/lib64/security.
 # One step per user, the prints live in /var/lib/fprint: `fprintd-enroll`.
 dnf_install fprintd fprintd-pam
+
+# Put pam_fprintd.so in system-auth. The laptop had this set by hand with
+# `authselect enable-feature`, which only changes that machine's /etc: a fresh
+# install had the packages but no fingerprint prompt (found in a test VM,
+# 2026-12-18). A machine that already changed its own /etc/authselect keeps its
+# version through bootc's /etc merge. With no reader, pam_fprintd returns
+# straight away and the password prompt follows as before.
+authselect enable-feature with-fingerprint
+grep -q '^auth .*pam_fprintd\.so' /etc/authselect/system-auth || {
+  echo "10-packages.sh: with-fingerprint did not put pam_fprintd.so in system-auth" >&2
+  exit 1
+}
 
 # Boot splash. plymouth's bgrt theme redraws the vendor logo the firmware left
 # in the ACPI BGRT table, and puts spinner/watermark.png under it. That PNG is
