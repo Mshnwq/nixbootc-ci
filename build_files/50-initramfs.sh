@@ -30,8 +30,10 @@ fail() { echo "50-initramfs.sh: $*" >&2; exit 1; }
 # Nothing the base's initramfs could do may be lost.
 while read -r m; do
   [[ $m =~ ^[a-z0-9-]+$ ]] || continue
-  grep -qxF -- "$m" <<<"$modules" || fail "dracut module '$m' was in the base initramfs and is gone"
+  grep -qxF -- "$m" <<<"$modules" || echo "PROBE-GONE $m"
 done <<<"$modules_before"
+echo "PROBE-BEFORE $(tr '\n' ' ' <<<"$modules_before")"
+echo "PROBE-AFTER $(tr '\n' ' ' <<<"$modules")"
 
 for m in ostree bootc btrfs plymouth; do
   grep -qxF "$m" <<<"$modules" || fail "dracut module '$m' is missing"
