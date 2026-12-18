@@ -1,0 +1,30 @@
+name: probe2
+on: { push: { branches: [probe2] }, workflow_dispatch: {} }
+jobs:
+  p:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [A-load, D-norm, G-pull]
+        n: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - name: Artifacts
+        run: |
+          set -euo pipefail
+          sudo buildah build --format oci --jobs 2 --target artifacts-build --tag localhost/greeter-artifacts:ci -f Containerfile .
+          sudo podman save --format oci-archive -o a.tar localhost/greeter-artifacts:ci
+          sudo buildah rmi -a -f >/dev/null; sudo podman rmi -a -f >/dev/null
+          sudo podman images
+      - name: Build
+        env: { V: "${{ matrix.variant }}" }
+        run: |
+          set -uo pipefail
+          case $V in
+            A-load) sudo podman load -i a.tar; X="" ;;
+            D-norm) sudo podman load -i a.tar; X="--rm=false" ;;
+            G-pull) sudo buildah pull oci-archive:a.tar >/dev/null; sudo buildah tag "$(sudo buildah images -q | head -1)" localhost/greeter-artifacts:ci; X="" ;;
+          esac
+          sudo buildah build --format oci $X --build-arg ARTIFACTS=localhost/greeter-artifacts:ci --tag localhost/x:latest --tag localhost/x:b -f Containerfile . > out.txt 2>&1
+          rc=$?; tail -3 out.txt; echo "RESULT $V rc=$rc"; exit $rc
