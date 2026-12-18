@@ -14,6 +14,4 @@ jobs:
       - name: Empty dirs in base
         run: |
           m=$(sudo podman image mount quay.io/fedora/fedora-bootc:45)
-          cd $m && sudo ls -la . | cat
-          echo "--- empty real directories, depth <= 3"
-          sudo find . -maxdepth 3 -type d -empty -not -path './proc*' -not -path './sys*' -printf '%M %u %p\n' | sort -k3
+          sudo sh -c "cd $m && ls -la . && echo '--- empty dirs depth<=4' && find . -maxdepth 4 -type d -empty -printf '%M %u %p\n' | sort -k3"
