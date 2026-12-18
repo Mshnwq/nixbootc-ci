@@ -41,10 +41,17 @@ restore_accounts
 trap - EXIT
 
 # Guard. A broken initramfs is an unbootable image, so fail here instead.
-modules="$(lsinitrd --mod "$img")"
-files="$(lsinitrd "$img")"
-accounts="$(lsinitrd -f etc/group "$img" | cut -d: -f1; lsinitrd -f etc/passwd "$img" | cut -d: -f1)"
+# Unpacked once and read from disk: five lsinitrd calls each decompressed the
+# whole image again (about 4s against 1s). modules.txt is the list that
+# `lsinitrd --mod` prints, and every path of the main archive is in `files`.
+# The early (microcode) archive is not unpacked; nothing below looks in it.
+unpacked="$(mktemp -d /tmp/initramfs.XXXXXX)"
+(cd "$unpacked" && lsinitrd --unpack "$img")
+modules="$(cat "$unpacked/usr/lib/dracut/modules.txt")"
+files="$(cd "$unpacked" && find . -mindepth 1 | sed 's|^\./||')"
+accounts="$(cut -d: -f1 "$unpacked/etc/group"; cut -d: -f1 "$unpacked/etc/passwd")"
 fail() { echo "50-initramfs.sh: $*" >&2; exit 1; }
+[[ -n $modules && -n $files && -n $accounts ]] || fail "could not read the unpacked initramfs"
 
 if ! cmp -s /etc/group /tmp/group.orig || ! cmp -s /etc/passwd /tmp/passwd.orig; then
   fail "/etc/group or /etc/passwd was not restored after dracut"
@@ -88,7 +95,8 @@ fi
 
 # The theme must be ours, not the fedora-logos one.
 cmp /ctx/system_files/usr/share/plymouth/themes/spinner/watermark.png \
-  <(lsinitrd -f usr/share/plymouth/themes/spinner/watermark.png "$img") ||
+  "$unpacked/usr/share/plymouth/themes/spinner/watermark.png" ||
   fail "the watermark in the initramfs is not the one in system_files"
+rm -rf "$unpacked"
 
 echo "initramfs: $(( before / 1048576 )) MiB -> $(( $(stat -c %s "$img") / 1048576 )) MiB"
