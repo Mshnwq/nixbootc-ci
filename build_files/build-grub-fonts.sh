@@ -38,7 +38,10 @@ for f in "${fonts[@]}"; do
     exit 1
   }
   len=$(od -An -tu1 -j16 -N4 "$out/$name.pf2" | awk '{ print $1*16777216 + $2*65536 + $3*256 + $4 }')
-  font_name=$(tail -c +21 "$out/$name.pf2" | head -c "$len" | tr -d '\0')
+  # Bytes 21..20+len. Not `tail -c +21 | head -c len`: head exits as soon as
+  # it has len bytes, tail then dies of SIGPIPE if it is still writing, and
+  # under pipefail that is exit 141 (seen in shadow run 50402681224).
+  font_name=$(head -c "$(( 20 + len ))" "$out/$name.pf2" | tail -c "$len" | tr -d '\0')
   [[ "$font_name" =~ ^[A-Za-z0-9\ ]+\ $size$ ]] || {
     echo "build-grub-fonts.sh: unexpected font name '$font_name' in $name.pf2" >&2
     exit 1
