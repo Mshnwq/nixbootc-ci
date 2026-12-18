@@ -120,8 +120,11 @@ jobs:
           echo "BASE_IMAGE=${base}" >> "${GITHUB_ENV}"
           # The exit status lands in a file: the step ends long before the
           # pull does, and a root-owned process cannot be waited on from here.
+          # The subshell's own stdin/stdout/stderr are detached too: while it
+          # held the step's output pipe, the runner kept this step open for
+          # about 5s of the pull.
           ( set +e; timeout 900 sudo podman pull -q "${base}" > "${RUNNER_TEMP}/base-pull.log" 2>&1
-            echo $? > "${RUNNER_TEMP}/base-pull.rc" ) &
+            echo $? > "${RUNNER_TEMP}/base-pull.rc" ) < /dev/null > /dev/null 2>&1 &
 
       # The same script you run locally as `preflight`, so CI and local cannot
       # drift. It runs before anything is built, and a failure stops the job,
