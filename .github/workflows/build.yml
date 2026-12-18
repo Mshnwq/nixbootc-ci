@@ -312,8 +312,7 @@ jobs:
           AUTH="${HOME}/.docker/config.json"
           read -r first rest <<<"${TAGS}"
           sudo podman push --authfile "${AUTH}" --digestfile /tmp/digest \
-            "localhost/${IMAGE_NAME}:rechunked" "docker://${REPO}:${first}" 2>&1 | tee /tmp/push.log
-          echo "layers already in the registry: $(grep -c 'Copying blob .* skipped: already exists' /tmp/push.log || true) of $(grep -c 'Copying blob' /tmp/push.log || true)"
+            "localhost/${IMAGE_NAME}:rechunked" "docker://${REPO}:${first}"
           digest="$(cat /tmp/digest)"
           for t in ${rest}; do
             skopeo copy --authfile "${AUTH}" --preserve-digests \
@@ -328,9 +327,16 @@ jobs:
       - name: Save registry blob memory
         if: github.event_name != 'pull_request' && success()
         run: |
+          # Optional by design: without it the next push is slower, not wrong.
+          # A failure is still reported, as a warning on the run.
           mkdir -p blobinfo
-          sudo cp /var/lib/containers/cache/blob-info-cache-v1.sqlite* blobinfo/
-          sudo chown -R "$(id -u):$(id -g)" blobinfo
+          # The glob must expand as root: /var/lib/containers/cache is 0700.
+          if sudo sh -c 'cp /var/lib/containers/cache/blob-info-cache-v1.sqlite* blobinfo/'; then
+            sudo chown -R "$(id -u):$(id -g)" blobinfo
+            ls -l blobinfo
+          else
+            echo "::warning::registry blob memory not saved; the next push will recompress every layer"
+          fi
 
       - name: Store registry blob memory
         if: github.event_name != 'pull_request' && success()
