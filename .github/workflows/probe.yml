@@ -13,7 +13,7 @@ jobs:
           sudo podman pull -q quay.io/fedora/fedora-bootc:45
       - name: grub fonts and initramfs vs production
         run: |
-          for img in ghcr.io/mshnwq/nixbootc:latest ghcr.io/mshnwq/nixbootc-ci:50410351877-latest; do
+          for img in ghcr.io/mshnwq/nixbootc-ci:50410351732-latest ghcr.io/mshnwq/nixbootc-ci:50394382922-latest; do
             sudo podman pull -q "$img" >/dev/null
             echo "== $img"
             sudo podman run --rm "$img" sh -c 'cd /usr/share/mshnwq-os/grub/fonts && sha256sum * ; sha256sum /usr/lib/modules/*/initramfs.img /usr/bin/tuigreet /usr/share/selinux/targeted/greetd_kmscon.pp'
