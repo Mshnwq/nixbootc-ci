@@ -11,7 +11,24 @@ jobs:
           sudo mkdir -p /var/lib/containers/tmp /etc/containers/containers.conf.d
           printf '[engine]\nimage_copy_tmp_dir = "/var/lib/containers/tmp"\n' | sudo tee /etc/containers/containers.conf.d/50-ci-tmp.conf
           sudo podman pull -q quay.io/fedora/fedora-bootc:45
-      - name: Empty dirs in base
+      - name: Storage and commit
         run: |
-          m=$(sudo podman image mount quay.io/fedora/fedora-bootc:45)
-          sudo sh -c "cd $m && ls -la . && echo '--- empty dirs depth<=4' && find . -maxdepth 4 -type d -empty -printf '%M %u %p\n' | sort -k3"
+          sudo podman info --format '{{json .Store.GraphStatus}}'; echo
+          c=$(sudo buildah from -q quay.io/fedora/fedora-bootc:45)
+          time sudo buildah run $c -- sh -c 'cp -a /usr/lib64 /usr/lib64.copy && cp -a /usr/share /usr/share.copy && du -sh /usr/lib64.copy /usr/share.copy'
+          time sudo buildah commit -q --format oci $c localhost/committest >/dev/null
+          time sudo buildah commit -q --format oci --squash $c localhost/committest2 >/dev/null
+      - name: Rechunk CPU
+        run: |
+          sudo podman pull -q ghcr.io/mshnwq/nixbootc:latest >/dev/null
+          vmstat 2 > vmstat.txt & v=$!
+          time sudo podman run --rm --privileged --security-opt label=disable \
+            -v /var/lib/containers/storage:/var/lib/containers/storage quay.io/fedora/fedora-bootc:45 \
+            rpm-ostree compose build-chunked-oci --bootc --format-version=2 \
+            --from ghcr.io/mshnwq/nixbootc:latest --output containers-storage:localhost/rc:1 2>&1 | while IFS= read -r l; do echo "$(date +%T.%N | cut -c1-12) $l"; done
+          kill $v; cat vmstat.txt
+          time sudo podman run --rm --privileged --security-opt label=disable \
+            -v /var/lib/containers/storage:/var/lib/containers/storage -v /tmp/oci:/out quay.io/fedora/fedora-bootc:45 \
+            rpm-ostree compose build-chunked-oci --bootc --format-version=2 \
+            --from ghcr.io/mshnwq/nixbootc:latest --output oci:/out/x 2>&1 | tail -2
+          sudo sh -c 'cd /tmp/oci/x && cat index.json; ls blobs/sha256 | head -3; file blobs/sha256/$(ls -S blobs/sha256 | head -1)'
