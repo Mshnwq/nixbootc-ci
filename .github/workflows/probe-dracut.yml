@@ -1,0 +1,35 @@
+name: probe-dracut
+on: { push: { branches: [probe-dracut] } }
+jobs:
+  p:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: dracut compression trade-off on the published image
+        run: |
+          set -u
+          IMG=ghcr.io/mshnwq/nixbootc:latest
+          sudo podman pull -q $IMG >/dev/null
+          sudo podman image inspect $IMG --format 'revision {{index .Labels "org.opencontainers.image.revision"}}'
+          nproc; lscpu | grep 'Model name'
+          sudo podman run --rm -i $IMG bash -s <<'S'
+          set -u
+          kver=$(ls /usr/lib/modules | head -1)
+          cur=/usr/lib/modules/$kver/initramfs.img
+          echo "shipped: $(stat -c %s $cur) bytes; dracut compress setting: $(grep -rh '^\s*compress' /usr/lib/dracut/dracut.conf.d /etc/dracut.conf.d 2>/dev/null | tr '\n' ' ')"
+          echo "payload type: $(/usr/lib/dracut/skipcpio $cur | head -c 4 | od -An -tx1)"
+          which zstd lz4 xz gzip pigz 2>/dev/null | tr '\n' ' '; echo
+          run() { label=$1; shift
+            s=$(date +%s.%N); dracut -q --force --no-hostonly --reproducible --kver $kver /tmp/t.img "$@" 2>/dev/null; e=$(date +%s.%N)
+            sz=$(stat -c %s /tmp/t.img)
+            ds=$(date +%s.%N); /usr/lib/dracut/skipcpio /tmp/t.img | $DEC > /dev/null 2>&1; de=$(date +%s.%N)
+            printf '%-22s build %6.1fs  size %6.1f MiB  decompress %5.2fs\n' "$label" $(echo "$e - $s" | bc) $(echo "$sz/1048576" | bc -l) $(echo "$de - $ds" | bc)
+          }
+          for i in 1 2; do
+            DEC='zstd -dc' run "default (as shipped)"
+            DEC='zstd -dc' run "zstd -19 -T0"   --compress 'zstd -19 -T0 -q'
+            DEC='zstd -dc' run "zstd -3 -T0"    --compress 'zstd -3 -T0 -q'
+            DEC='zstd -dc' run "zstd -1 -T0"    --compress 'zstd -1 -T0 -q'
+            command -v lz4 >/dev/null && DEC='lz4 -dc' run "lz4"  --compress lz4
+            DEC='cat' run "no compression" --no-compress
+          done
+          S

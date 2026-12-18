@@ -1,0 +1,30 @@
+cosign.key
+_build_*
+output
+_build-*/**
+
+.env
+!.envrc
+
+# Devenv
+.devenv*
+devenv.local.nix
+
+# direnv
+.direnv
+
+# pre-commit
+.pre-commit-config.yaml
+
+# Local-only VM test config: contains throwaway test credentials.
+disk_config/disk-vm.toml
+
+# Editor swap files
+*.swp
+*.swo
+*~
+
+# Scratch area for saved CI logs etc.
+temp/
+
+.claude/
