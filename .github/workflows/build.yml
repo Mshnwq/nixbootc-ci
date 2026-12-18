@@ -271,6 +271,31 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # podman remembers which compressed layer in the registry corresponds to
+      # which uncompressed layer, so on later pushes it can see a layer is
+      # already there without recompressing it (~60s on a fresh runner). That
+      # memory is one small sqlite file; it is restored here and saved after the
+      # push.
+      #
+      # It only decides whether a layer is re-sent. The layers that end up in
+      # the registry, and their digests, are the same with or without it: a
+      # missing, stale or corrupt file just means a full push, as before.
+      # Newest entry wins (restore-keys); every run saves its own.
+      - name: Restore registry blob memory
+        id: blobinfo
+        if: github.event_name != 'pull_request'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: blobinfo
+          key: blobinfo-${{ github.run_id }}
+          restore-keys: blobinfo-
+
+      - name: Seed podman blob memory
+        if: github.event_name != 'pull_request' && steps.blobinfo.outputs.cache-matched-key != ''
+        run: |
+          sudo mkdir -p /var/lib/containers/cache
+          sudo cp blobinfo/blob-info-cache-v1.sqlite /var/lib/containers/cache/ || true
+
       # One upload, then the other tags are pointed at that digest inside the
       # registry instead of pushing the same image once per tag.
       - name: Push To GHCR
@@ -295,6 +320,20 @@ jobs:
             test "$(skopeo inspect --authfile "${AUTH}" --format '{{.Digest}}' "docker://${REPO}:${t}")" = "${digest}"
           done
           echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+
+      - name: Save registry blob memory
+        if: github.event_name != 'pull_request' && success()
+        run: |
+          mkdir -p blobinfo
+          sudo cp /var/lib/containers/cache/blob-info-cache-v1.sqlite blobinfo/
+          sudo chown -R "$(id -u):$(id -g)" blobinfo
+
+      - name: Store registry blob memory
+        if: github.event_name != 'pull_request' && success()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: blobinfo
+          key: blobinfo-${{ github.run_id }}
 
       # This section is optional and only needs to be enabled if you plan on distributing
       - name: Install Cosign
