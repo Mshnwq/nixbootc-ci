@@ -27,7 +27,11 @@ build "$CD" "$CT" art --jobs 3 --target artifacts-build -t localhost/greeter-art
 # the state each ref's own CI leaves it: base (v2) deletes metadata after a
 # build; cand (v2.1) keeps it and dates it 1970 so dnf re-validates it.
 build "$CD" "$CT" warm --build-arg ARTIFACTS=localhost/greeter-artifacts:ci -t localhost/cmp:warm
-sudo find rpm-cache -mindepth 2 -maxdepth 2 ! -name packages -exec rm -rf {} +
+if [[ ${BASE_KEEPS_METADATA:-0} == 1 ]]; then
+  sudo find rpm-cache -mindepth 1 -exec touch -h -d @1 {} +
+else
+  sudo find rpm-cache -mindepth 2 -maxdepth 2 ! -name packages -exec rm -rf {} +
+fi
 build "$BD" "$BT" base --build-arg ARTIFACTS=localhost/greeter-artifacts:ci -t localhost/cmp:base
 if [[ ${CAND_KEEPS_METADATA:-1} == 1 ]]; then
   sudo find rpm-cache -mindepth 1 -exec touch -h -d @1 {} +
@@ -72,6 +76,13 @@ report() {
   fi
 }
 for n in rpm caps ids accounts selinux files sha; do report $n; done
+echo "== SELinux store differences, decoded"
+for v in base cand; do
+  m=$(sudo podman image mount localhost/cmp:$v-rc)
+  sudo sh -c "cd $m/etc/selinux/targeted/active && od -An -tu4 commit_num | tr -s ' '; for f in modules/400/extra_varrun/cil; do bzcat \$f 2>/dev/null || cat \$f; done" > sel-$v.txt
+  sudo podman image unmount localhost/cmp:$v-rc >/dev/null
+done
+diff sel-base.txt sel-cand.txt && echo "commit_num and extra_varrun: identical" || true
 echo "== lint"; for v in base cand; do echo "-- $v"; grep -E 'Lint warning|^  /|Checks|Warnings|error' lint-$v.txt; done
 echo "== rechunked layers: $(wc -l < layers-base.txt) vs $(wc -l < layers-cand.txt); differing positions:"
 paste -d' ' layers-base.txt layers-cand.txt | awk '$1 != $2 {print NR-1}' | tr '\n' ' '; echo
