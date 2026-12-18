@@ -17,6 +17,9 @@ sed "/^\[main\]/a keepcache=True\nsystem_cachedir=/run/ci-dnf" dnf-base.conf > d
 mkdir -p rpm-cache
 V=(--volume "$PWD/rpm-cache:/run/ci-dnf:rw" --volume "$PWD/dnf-ci.conf:/etc/dnf/dnf.conf:ro")
 ( cd opt && sudo buildah build --format oci "${V[@]}" -t localhost/cmp:warmup -f Containerfile . ) > warm.log 2>&1 || { tail -30 warm.log; exit 1; }
+# Same pruning as CI's "Prune RPM cache": packages stay, metadata goes.
+sudo find rpm-cache -mindepth 2 -maxdepth 2 ! -name packages -exec rm -rf {} +
+echo "cache after prune: $(sudo find rpm-cache -name '*.rpm' | wc -l) rpms, $(sudo find rpm-cache -mindepth 2 -maxdepth 2 | wc -l) entries"
 ( cd opt && sudo buildah build --format oci "${V[@]}" -t localhost/cmp:opt -f Containerfile . ) > opt.log 2>&1 || { tail -30 opt.log; exit 1; }
 echo "opt build from cache: $(grep -c 'Already downloaded' opt.log) packages already downloaded; $(grep -c 'Need to download 0 B' opt.log) of $(grep -c 'Need to download' opt.log) transactions downloaded nothing"
 
