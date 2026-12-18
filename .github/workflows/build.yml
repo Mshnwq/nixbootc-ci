@@ -284,7 +284,7 @@ jobs:
       - name: Restore registry blob memory
         id: blobinfo
         if: github.event_name != 'pull_request'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: blobinfo
           key: blobinfo-${{ github.run_id }}
@@ -294,7 +294,10 @@ jobs:
         if: github.event_name != 'pull_request' && steps.blobinfo.outputs.cache-matched-key != ''
         run: |
           sudo mkdir -p /var/lib/containers/cache
-          sudo cp blobinfo/blob-info-cache-v1.sqlite /var/lib/containers/cache/ || true
+          # The database and its WAL/SHM companions travel together, or the
+          # most recent writes are lost.
+          sudo cp blobinfo/blob-info-cache-v1.sqlite* /var/lib/containers/cache/ || true
+          ls -l /var/lib/containers/cache/ 2>/dev/null || sudo ls -l /var/lib/containers/cache/
 
       # One upload, then the other tags are pointed at that digest inside the
       # registry instead of pushing the same image once per tag.
@@ -309,7 +312,8 @@ jobs:
           AUTH="${HOME}/.docker/config.json"
           read -r first rest <<<"${TAGS}"
           sudo podman push --authfile "${AUTH}" --digestfile /tmp/digest \
-            "localhost/${IMAGE_NAME}:rechunked" "docker://${REPO}:${first}"
+            "localhost/${IMAGE_NAME}:rechunked" "docker://${REPO}:${first}" 2>&1 | tee /tmp/push.log
+          echo "layers already in the registry: $(grep -c 'Copying blob .* skipped: already exists' /tmp/push.log || true) of $(grep -c 'Copying blob' /tmp/push.log || true)"
           digest="$(cat /tmp/digest)"
           for t in ${rest}; do
             skopeo copy --authfile "${AUTH}" --preserve-digests \
@@ -325,7 +329,7 @@ jobs:
         if: github.event_name != 'pull_request' && success()
         run: |
           mkdir -p blobinfo
-          sudo cp /var/lib/containers/cache/blob-info-cache-v1.sqlite blobinfo/
+          sudo cp /var/lib/containers/cache/blob-info-cache-v1.sqlite* blobinfo/
           sudo chown -R "$(id -u):$(id -g)" blobinfo
 
       - name: Store registry blob memory
