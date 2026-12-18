@@ -23,10 +23,21 @@ build() { # dir target name [extra args]
 }
 # Greeter artifacts once, from the candidate's Containerfile, used by both.
 build "$CD" "$CT" art --jobs 3 --target artifacts-build -t localhost/greeter-artifacts:ci
-build "$BD" "$BT" base --build-arg ARTIFACTS=localhost/greeter-artifacts:ci -t localhost/cmp:base
+# Warm-up so both measured builds start from a cache with every package, in
+# the state each ref's own CI leaves it: base (v2) deletes metadata after a
+# build; cand (v2.1) keeps it and dates it 1970 so dnf re-validates it.
+build "$CD" "$CT" warm --build-arg ARTIFACTS=localhost/greeter-artifacts:ci -t localhost/cmp:warm
 sudo find rpm-cache -mindepth 2 -maxdepth 2 ! -name packages -exec rm -rf {} +
+build "$BD" "$BT" base --build-arg ARTIFACTS=localhost/greeter-artifacts:ci -t localhost/cmp:base
+if [[ ${CAND_KEEPS_METADATA:-1} == 1 ]]; then
+  sudo find rpm-cache -mindepth 1 -exec touch -h -d @1 {} +
+else
+  sudo find rpm-cache -mindepth 2 -maxdepth 2 ! -name packages -exec rm -rf {} +
+fi
 build "$CD" "$CT" cand --build-arg ARTIFACTS=localhost/greeter-artifacts:ci -t localhost/cmp:cand
-echo "cand build: $(grep -c 'Already downloaded' build-cand.log) packages from cache"
+for v in base cand; do
+  echo "$v build: $(grep -c 'Already downloaded' build-$v.log) packages from cache; metadata: $(grep -E '^ ?Fedora 45 - x86_64 +100%' build-$v.log | head -1)"
+done
 
 for v in base cand; do
   sudo podman run --rm --privileged --security-opt label=disable \
