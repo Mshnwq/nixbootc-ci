@@ -11,6 +11,31 @@ jobs:
           sudo mkdir -p /var/lib/containers/tmp /etc/containers/containers.conf.d
           printf '[engine]\nimage_copy_tmp_dir = "/var/lib/containers/tmp"\n' | sudo tee /etc/containers/containers.conf.d/50-ci-tmp.conf
           sudo podman pull -q quay.io/fedora/fedora-bootc:45
+      - name: lsinitrd unpack equivalence
+        run: |
+          sudo podman pull -q ghcr.io/mshnwq/nixbootc:latest >/dev/null
+          sudo podman run --rm ghcr.io/mshnwq/nixbootc:latest bash -euc '
+            img=$(ls /usr/lib/modules/*/initramfs.img)
+            t0=$(date +%s.%N)
+            m=$(lsinitrd --mod "$img"); l=$(lsinitrd "$img")
+            a=$(lsinitrd -f etc/group "$img"; lsinitrd -f etc/passwd "$img")
+            w=$(lsinitrd -f usr/share/plymouth/themes/spinner/watermark.png "$img" | sha256sum)
+            t1=$(date +%s.%N)
+            d=$(mktemp -d); cd "$d"; lsinitrd --unpack "$img" >/dev/null
+            m2=$(lsinitrd --mod "$img" >/dev/null; cat usr/lib/dracut/modules.txt 2>/dev/null || echo NO-MODULES-TXT)
+            l2=$(find . -mindepth 1 | sed "s|^\./||")
+            a2=$(cat etc/group etc/passwd)
+            w2=$(sha256sum < usr/share/plymouth/themes/spinner/watermark.png)
+            t2=$(date +%s.%N)
+            echo "lsinitrd calls: $(echo "$t1 - $t0" | bc)s; unpack path (incl one --mod): $(echo "$t2 - $t1" | bc)s"
+            diff <(printf "%s\n" "$m") <(printf "%s\n" "$m2") >/dev/null && echo "modules: same" || { echo "modules: DIFF"; diff <(printf "%s\n" "$m") <(printf "%s\n" "$m2") | head; }
+            [[ "$a" == "$a2" ]] && echo "accounts: same" || echo "accounts: DIFF"
+            [[ "$w" == "$w2" ]] && echo "watermark: same" || echo "watermark: DIFF"
+            echo "listing lines: lsinitrd $(wc -l <<<"$l") find $(wc -l <<<"$l2")"
+            n=0; while read -r p; do grep -qF -- "$p" <<<"$l" || { echo "in find, not lsinitrd: $p"; n=$((n+1)); }; done <<<"$l2"; echo "find paths missing from lsinitrd listing: $n"
+            echo "lsinitrd lines not file entries:"; grep -v "^[-dlcbps][rwxsStT-]\{9\}" <<<"$l" | head -30
+            for f in usr/lib/udev/rules.d/64-btrfs.rules usr/share/plymouth/themes/bgrt/bgrt.plymouth; do grep -qF $f <<<"$l2" && echo "find has $f"; done
+            grep -E "/i915\.ko" <<<"$l2" | head -2; grep -cE "/(nouveau|nova_core|nova-core)\.ko" <<<"$l2" || true'
       - name: SELinux varrun
         run: |
           sudo podman pull -q ghcr.io/mshnwq/nixbootc:latest >/dev/null
