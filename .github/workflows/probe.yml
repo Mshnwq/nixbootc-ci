@@ -1,0 +1,61 @@
+name: probe-v21
+on: { push: { branches: [probe-v21] }, workflow_dispatch: {} }
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Runner
+        run: |
+          lscpu | grep -E '^(Model name|CPU\(s\))'; echo "image: ${ImageOS} ${ImageVersion}"; free -m | head -2
+          sudo mkdir -p /var/lib/containers && sudo mount -t tmpfs -o size=15G,mode=0700 tmpfs /var/lib/containers
+          sudo mkdir -p /var/lib/containers/tmp /etc/containers/containers.conf.d
+          printf '[engine]\nimage_copy_tmp_dir = "/var/lib/containers/tmp"\n' | sudo tee /etc/containers/containers.conf.d/50-ci-tmp.conf
+      - name: Pull
+        run: |
+          time sudo podman pull -q ghcr.io/mshnwq/nixbootc:latest
+          time sudo podman pull -q quay.io/fedora/fedora-bootc:45
+      - name: rpm-ostree help
+        run: |
+          sudo podman run --rm quay.io/fedora/fedora-bootc:45 sh -c 'rpm-ostree --version; rpm-ostree compose build-chunked-oci --help; ostree --version | head -3; rpm -q rpm-ostree ostree bootc dracut zstd selinux-policy'
+      - name: dracut profile
+        run: |
+          cat > /tmp/d.sh <<'EOF'
+          set -euo pipefail
+          kver=$(ls /usr/lib/modules); img=/usr/lib/modules/$kver/initramfs.img
+          echo "kver $kver"; ls -l $img; sha256sum $img
+          grep -rv '^#' /usr/lib/dracut/dracut.conf.d/ /etc/dracut.conf.d/ 2>/dev/null | grep -v ':$' || true
+          awk -F: 'NR == FNR { seen[$1] = 1; next } !seen[$1]' /etc/group /usr/lib/group > /tmp/g; cat /tmp/g >> /etc/group
+          awk -F: 'NR == FNR { seen[$1] = 1; next } !seen[$1]' /etc/passwd /usr/lib/passwd > /tmp/p; cat /tmp/p >> /etc/passwd
+          stamp() { while IFS= read -r l; do printf '%(%s)T.%s %s\n' -1 "$(date +%N | cut -c1-3)" "$l"; done; }
+          t() { local s=$(date +%s%N); "$@"; echo "TIME $(( ($(date +%s%N) - s)/1000000 ))ms: $*"; }
+          echo "--- run 1, verbose, timestamped"
+          t dracut --force --no-hostonly --reproducible --kver "$kver" /tmp/r1.img -v 2>&1 | stamp | grep -E '\*\*\*|TIME|Including module|Creating|Stripping|Hardlink|Install|squash|compress' | head -120
+          echo "--- run 2 plain"; t dracut --force --no-hostonly --reproducible --kver "$kver" /tmp/r2.img 2>/dev/null
+          sha256sum /tmp/r1.img /tmp/r2.img $img
+          echo "--- no compress"; t dracut --force --no-hostonly --reproducible --kver "$kver" --no-compress /tmp/r3.img 2>/dev/null; ls -l /tmp/r3.img
+          echo "--- zstd explicit -15 -T0"; t dracut --force --no-hostonly --reproducible --kver "$kver" --compress 'zstd -15 -q -T0' /tmp/r4.img 2>/dev/null; sha256sum /tmp/r4.img
+          echo "--- no strip"; t dracut --force --no-hostonly --reproducible --kver "$kver" --nostrip /tmp/r5.img 2>/dev/null; sha256sum /tmp/r5.img
+          echo "--- compression of the uncompressed cpio alone"
+          t sh -c '/usr/lib/dracut/skipcpio /tmp/r3.img | zstd -15 -q -T0 > /tmp/z.zst'; ls -l /tmp/z.zst
+          t sh -c '/usr/lib/dracut/skipcpio /tmp/r3.img | zstd -15 -q -T1 > /tmp/z1.zst'
+          echo "--- lsinitrd costs"
+          t lsinitrd --mod /tmp/r1.img >/dev/null
+          t lsinitrd /tmp/r1.img >/dev/null
+          t lsinitrd -f etc/group /tmp/r1.img >/dev/null
+          mkdir /tmp/u && cd /tmp/u && t lsinitrd --unpack /tmp/r1.img; find . | wc -l; du -sh .
+          echo "--- selinux rebuild"
+          grep -v '^#' /etc/selinux/semanage.conf | grep . ; ls /etc/selinux/targeted/active/modules/ 2>/dev/null | head; ls -d /var/lib/selinux/targeted 2>/dev/null || true
+          t semodule -n -s targeted -B
+          t semodule -n -s targeted -B
+          t /usr/libexec/selinux/varrun-convert.sh targeted
+          EOF
+          sudo podman run --rm --tmpfs /tmp -v /tmp/d.sh:/d.sh:ro ghcr.io/mshnwq/nixbootc:latest bash /d.sh
+      - name: buildah startup
+        run: |
+          mkdir -p ctx/small && echo hi > ctx/small/f
+          printf 'FROM quay.io/fedora/fedora-bootc:45\nCOPY small /small\nRUN true\n' > ctx/Containerfile
+          time sudo buildah build --format oci -t localhost/t1 ctx 2>&1 | tail -2
+          head -c 600M /dev/urandom > ctx/big.bin
+          time sudo buildah build --format oci -t localhost/t2 ctx 2>&1 | tail -2
+          printf 'big.bin\n' > ctx/.containerignore
+          time sudo buildah build --format oci -t localhost/t3 ctx 2>&1 | tail -2
