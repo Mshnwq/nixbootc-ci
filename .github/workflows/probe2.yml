@@ -6,8 +6,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [A-load, G-pull]
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+        variant: [H-direct]
+        n: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
       - name: Artifacts
@@ -24,7 +24,10 @@ jobs:
           case $V in
             A-load) sudo podman load -i a.tar; X="" ;;
             D-norm) sudo podman load -i a.tar; X="--rm=false" ;;
+            H-direct) sudo podman load -i a.tar; X="" ;;
+            DEF) X="" ;;
             G-pull) sudo buildah pull oci-archive:a.tar >/dev/null; sudo buildah tag "$(sudo buildah images -q | head -1)" localhost/greeter-artifacts:ci; X="" ;;
           esac
-          sudo buildah build --format oci $X --build-arg ARTIFACTS=localhost/greeter-artifacts:ci --tag localhost/x:latest --tag localhost/x:b -f Containerfile . > out.txt 2>&1
-          rc=$?; tail -3 out.txt; echo "RESULT $V rc=$rc"; exit $rc
+          A="--build-arg ARTIFACTS=localhost/greeter-artifacts:ci"; [ "${{ matrix.n }}" = 0 ] && A=""
+          sudo buildah build --format oci $X $A --tag localhost/x:latest --tag localhost/x:b -f Containerfile . > out.txt 2>&1
+          rc=$?; tail -3 out.txt; echo "compiled=$(grep -c ' Compiling ' out.txt) checkmodule=$(grep -c checkmodule out.txt)"; sudo podman run --rm localhost/x:latest sh -c 'sha256sum /usr/bin/tuigreet; ls -l /usr/share/selinux/targeted/greetd_kmscon.pp' ; ctr=$(sudo podman create localhost/greeter-artifacts:ci true 2>/dev/null) && sudo podman cp $ctr:/tuigreet/tuigreet /tmp/t && sha256sum /tmp/t; echo "RESULT $V rc=$rc"; exit $rc
